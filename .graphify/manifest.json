@@ -836,11 +836,11 @@
     "hash": "bb16d201c38d4fba80a8b18ceec040e4"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\dist-electron\\main.js": {
-    "mtime": 1791639648926.9702,
-    "hash": "b846ff08e3742770c405aa84bae21242"
+    "mtime": 1791748282771.7856,
+    "hash": "15f89d4969989da2f5e6c67abb85769d"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\dist-electron\\preload.js": {
-    "mtime": 1791639043253.1184,
+    "mtime": 1791748282769.5366,
     "hash": "359d87e7d6d183ade2fc01ce8b23b061"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\dist-electron\\preload.mjs": {
@@ -848,8 +848,8 @@
     "hash": "359d87e7d6d183ade2fc01ce8b23b061"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\electron\\main.ts": {
-    "mtime": 1791639648843.8523,
-    "hash": "a02f41e40a54c779ac01d46f1c3a4668"
+    "mtime": 1791747946729.717,
+    "hash": "b26931b71275fe86e1dec9e9b19eae8f"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\electron\\preload.ts": {
     "mtime": 1775124553004.4316,
@@ -858,6 +858,10 @@
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\eslint.config.js": {
     "mtime": 1775123288319.206,
     "hash": "b8893da386a89dfd3672dad848f4ec7e"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\public\\renderer.js": {
+    "mtime": 1775124172239.9707,
+    "hash": "9f9179964ca23c2c81e6832b38d5b9ae"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\src\\App.tsx": {
     "mtime": 1782793276656.7148,
@@ -990,6 +994,10 @@
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\src\\utils\\printKOT.ts": {
     "mtime": 1791637115678.192,
     "hash": "25cd99826fed2358899fc17e71ce7582"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\src\\utils\\printReceipt.ts": {
+    "mtime": 1791637078704.3513,
+    "hash": "1522c9cda89a37f13232966400f47159"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\src\\vite-env.d.ts": {
     "mtime": 1775124887568.5918,
@@ -1464,8 +1472,8 @@
     "hash": "f443ff55f7ddbfda0b621239f06fcaf5"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.graphify\\GRAPH_REPORT.md": {
-    "mtime": 1791638608944.6118,
-    "hash": "11a93f5fb1ba6c5de7f210b27468f812"
+    "mtime": 1791748016881.9749,
+    "hash": "9daece94a26de3f23ff112be800d54c0"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\AGENTS.md": {
     "mtime": 1777571298655.6458,
@@ -1567,6 +1575,14 @@
     "mtime": 1775212215675.8354,
     "hash": "0781cf4863ec0a7e08431663f844e4d6"
   },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\cuboic_demand_model\\README.md": {
+    "mtime": 1788934869029.8967,
+    "hash": "65ed2a30dafeb2d19b3ce52425f61ee9"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\cuboic_demand_model\\requirements.txt": {
+    "mtime": 1788934859761.026,
+    "hash": "2346780e4676fe714bb7db71eeca4942"
+  },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\index.html": {
     "mtime": 1779975640043.707,
     "hash": "9f1fe0f86cfeabc79c9e068217af2a88"
@@ -1578,6 +1594,10 @@
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_mobile\\.graphify\\GRAPH_REPORT.md": {
     "mtime": 1779470580210.3735,
     "hash": "84797d247a712f724182146b2ff5ccfe"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_mobile\\README.md": {
+    "mtime": 1788937889762.9192,
+    "hash": "4b4743c85aadf4c7cdcfc2ff0b038cdd"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_mobile\\out_tsc.txt": {
     "mtime": 1775318492951.5967,
@@ -1602,6 +1622,14 @@
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\req.txt": {
     "mtime": 1772541485567.2954,
     "hash": "0b52227778681da7d8bfbfc1a4ebb503"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\robot_scripts\\README.md": {
+    "mtime": 1788934851204.8252,
+    "hash": "2bc2a671258180481ff1d75c13354461"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\robot_scripts\\requirements.txt": {
+    "mtime": 1788934834175.307,
+    "hash": "4cbdd2fd0f4e91547e17e2d7d66e6898"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\temp.txt": {
     "mtime": 1772911850650.2153,

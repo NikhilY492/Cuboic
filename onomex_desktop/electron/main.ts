@@ -65,6 +65,12 @@ app.on('activate', () => {
 
 // Silence harmless Chromium disk cache corruption warnings by disabling it
 app.commandLine.appendSwitch('disable-http-cache');
+app.commandLine.appendSwitch('ignore-certificate-errors');
+
+app.on('certificate-error', (event, _webContents, _url, _error, _certificate, callback) => {
+  event.preventDefault()
+  callback(true)
+})
 
 app.whenReady().then(() => {
   console.log('[DEBUG] App is ready, initializing...');

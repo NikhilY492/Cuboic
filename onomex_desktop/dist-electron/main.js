@@ -240,6 +240,11 @@ electron.app.on("activate", () => {
 	if (electron.BrowserWindow.getAllWindows().length === 0) createWindow();
 });
 electron.app.commandLine.appendSwitch("disable-http-cache");
+electron.app.commandLine.appendSwitch("ignore-certificate-errors");
+electron.app.on("certificate-error", (event, _webContents, _url, _error, _certificate, callback) => {
+	event.preventDefault();
+	callback(true);
+});
 electron.app.whenReady().then(() => {
 	console.log("[DEBUG] App is ready, initializing...");
 	createWindow();
