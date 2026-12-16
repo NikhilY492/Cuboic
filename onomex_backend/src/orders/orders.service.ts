@@ -207,10 +207,24 @@ export class OrdersService {
     return order;
   }
 
-  findOne(id: string) {
-    return this.prisma.order.findUnique({
+  async findOne(id: string) {
+    const direct = await this.prisma.order.findUnique({
       where: { id },
-      include: { table: true, payment: true, customer: true },
+      include: { table: true, payment: true, customer: true, restaurant: true },
+    });
+    if (direct) return direct;
+
+    const clean = id.trim().replace(/^#/, '');
+    return this.prisma.order.findFirst({
+      where: {
+        OR: [
+          { id: { endsWith: clean, mode: 'insensitive' } },
+          { id: { endsWith: clean.toLowerCase() } },
+          { id: { endsWith: clean.toUpperCase() } },
+        ],
+      },
+      include: { table: true, payment: true, customer: true, restaurant: true },
+      orderBy: { createdAt: 'desc' },
     });
   }
 

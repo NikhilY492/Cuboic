@@ -1,392 +1,615 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import toast from 'react-hot-toast'
 import { apiClient } from '../api/apiClient'
 import { useAuth } from '../contexts/AuthContext'
-import toast from 'react-hot-toast'
-import { Search } from 'lucide-react'
-import { printKOT, type Order } from '../utils/printKOT'
+import { printKOT, type Order as PrintableOrder } from '../utils/printKOT'
+import { PosIcon } from '../components/PosIcons'
 
-type OrderType = 'Dine-In' | 'Takeaway' | 'Delivery'
-type MenuItem = { id: string; name: string; price: number; categoryId: string; is_available: boolean }
-type Category = { id: string; name: string }
-type Table = { id: string; table_number: string; is_active: boolean }
+interface Category {
+  id: string
+  name: string
+  emoji?: string
+}
+
+interface MenuItem {
+  id: string
+  name: string
+  price: number
+  isAvailable: boolean
+  categoryId?: string
+  category?: { id: string; name: string }
+  emoji?: string
+}
+
+interface RestaurantTable {
+  id: string
+  tableNumber: number | string
+  capacity?: number
+  status?: string
+}
+
+interface CartItem {
+  itemId: string
+  name: string
+  price: number
+  quantity: number
+  emoji: string
+}
+
+type OrderMode = 'DineIn' | 'Takeaway' | 'Delivery'
+type PayMethod = 'Cash' | 'Card' | 'UPI'
+
+function guessDishEmoji(name: string): string {
+  const n = name.toLowerCase()
+  if (n.includes('pizza')) return '🍕'
+  if (n.includes('burger')) return '🍔'
+  if (n.includes('biryani') || n.includes('rice')) return '🍚'
+  if (n.includes('chai') || n.includes('tea')) return '☕'
+  if (n.includes('coffee') || n.includes('espresso') || n.includes('latte')) return '☕'
+  if (n.includes('juice') || n.includes('shake') || n.includes('lassi') || n.includes('cola')) return '🥤'
+  if (n.includes('noodle') || n.includes('pasta')) return '🍜'
+  if (n.includes('paneer') || n.includes('curry') || n.includes('masala')) return '🍲'
+  if (n.includes('naan') || n.includes('roti')) return '🫓'
+  if (n.includes('ice') || n.includes('cake') || n.includes('gulab') || n.includes('dessert')) return '🍰'
+  if (n.includes('fries') || n.includes('samosa') || n.includes('tikka')) return '🥟'
+  return '🍽️'
+}
 
 export default function POSPage() {
   const { user } = useAuth()
-  const [menuItems, setMenuItems] = useState<MenuItem[]>([])
-  const [categories, setCategories] = useState<Category[]>([])
-  const [tables, setTables] = useState<Table[]>([])
-  const [printers, setPrinters] = useState<{ name: string; isDefault: boolean }[]>([])
-  const [selectedPrinter, setSelectedPrinter] = useState<string>('')
-  
-  const [orderType, setOrderType] = useState<OrderType>('Dine-In')
-  const [selectedTableId, setSelectedTableId] = useState('')
-  const [activeCategoryId, setActiveCategoryId] = useState('All')
-  const [cart, setCart] = useState<{item: MenuItem, qty: number}[]>([])
-  const [searchQuery, setSearchQuery] = useState('')
-  const [isPlacing, setIsPlacing] = useState(false)
-  const [autoPrint, setAutoPrint] = useState<boolean>(
-    localStorage.getItem('onomex_auto_print_kot') === 'true'
-  )
+  const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const catsScrollRef = useRef<HTMLDivElement>(null)
 
-  const fetchData = async () => {
-    if (!user?.restaurantId) return
-    try {
-      const [menuRes, catsRes, tablesRes] = await Promise.all([
-        // Use admin endpoint to fetch ALL items regardless of availability
-        // so staff can see categories even if some items are temporarily unavailable
-        apiClient.get(`/menu/admin?restaurantId=${user.restaurantId}`),
-        apiClient.get(`/categories?restaurantId=${user.restaurantId}`),
-        apiClient.get(`/restaurants/${user.restaurantId}/tables`)
-      ])
-      setMenuItems(menuRes.data)
-      setCategories(catsRes.data)
-      setTables((tablesRes.data as Table[]).filter((t: Table) => t.is_active ?? true))
-    } catch (e) {
-      console.error("Failed to fetch POS data", e)
-    }
-  }
+  const [menu, setMenu] = useState<MenuItem[]>([])
+  const [categories, setCategories] = useState<Category[]>([])
+  const [tables, setTables] = useState<RestaurantTable[]>([])
+  const [loading, setLoading] = useState(true)
+
+  const [orderType, setOrderType] = useState<OrderMode>('DineIn')
+  const [selectedTableId, setSelectedTableId] = useState<string>('')
+  const [activeCat, setActiveCat] = useState<string>('ALL')
+  const [search, setSearch] = useState('')
+  const [cart, setCart] = useState<CartItem[]>([])
+  const [payMethod, setPayMethod] = useState<PayMethod>('Cash')
+  const [submitting, setSubmitting] = useState(false)
+
+  const [autoPrint, setAutoPrint] = useState(() => localStorage.getItem('onomex_auto_print_enabled') !== 'false')
+  const [printers, setPrinters] = useState<string[]>([])
+  const [selectedPrinter, setSelectedPrinter] = useState(() => localStorage.getItem('onomex_kot_printer') || '')
+
+  const [billOpen, setBillOpen] = useState(false)
+  const [tableSheetOpen, setTableSheetOpen] = useState(false)
 
   useEffect(() => {
-    fetchData()
+    const loadPosData = async () => {
+      setLoading(true)
+      try {
+        const rId = user?.restaurantId
+        const [menuRes, catRes, tblRes] = await Promise.allSettled([
+          apiClient.get('/menu/admin'),
+          apiClient.get('/categories'),
+          rId ? apiClient.get(`/restaurants/${rId}/tables`) : Promise.resolve({ data: [] }),
+        ])
+        if (menuRes.status === 'fulfilled') setMenu(menuRes.value.data || [])
+        if (catRes.status === 'fulfilled') setCategories(catRes.value.data || [])
+        if (tblRes.status === 'fulfilled') {
+          const tblList: RestaurantTable[] = tblRes.value.data || []
+          setTables(tblList)
+          const paramTableId = searchParams.get('tableId')
+          if (paramTableId && tblList.some((t) => t.id === paramTableId)) {
+            setSelectedTableId(paramTableId)
+          } else if (tblList.length > 0 && !selectedTableId) {
+            setSelectedTableId(tblList[0].id)
+          }
+        }
+      } catch (err) {
+        console.error('POS load error:', err)
+        toast.error('Failed to load POS catalog')
+      } finally {
+        setLoading(false)
+      }
+    }
+
+    loadPosData()
+
+    if ((window as any).ipcRenderer?.invoke) {
+      (window as any).ipcRenderer
+        .invoke('print:get-printers')
+        .then((list: any[]) => {
+          const names = (list || []).map((p: any) => p.name || String(p)).filter(Boolean)
+          setPrinters(names)
+          if (!selectedPrinter && names.length > 0) setSelectedPrinter(names[0])
+        })
+        .catch(() => {})
+    }
   }, [user?.restaurantId])
 
-  // Load saved printer on mount
-  useEffect(() => {
-    if (window.ipcRenderer) {
-      window.ipcRenderer.invoke('print:get-printers').then((printersList: { name: string; isDefault: boolean }[]) => {
-        setPrinters(printersList)
-        const saved = localStorage.getItem('onomex_receipt_printer') || localStorage.getItem('onomex_kot_printer')
-        const posPrinter = printersList.find(p => /pos|kpc|caysn|thermal|receipt/i.test(p.name))
-        const defaultPrinter = printersList.find(p => p.isDefault)
-        if (saved && printersList.some(p => p.name === saved)) {
-          setSelectedPrinter(saved)
-        } else if (posPrinter) {
-          setSelectedPrinter(posPrinter.name)
-          localStorage.setItem('onomex_receipt_printer', posPrinter.name)
-        } else if (defaultPrinter) {
-          setSelectedPrinter(defaultPrinter.name)
-        } else if (printersList.length > 0) {
-          setSelectedPrinter(printersList[0].name)
-        }
-      }).catch(console.error)
-    }
-  }, [])
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return menu.filter((item) => {
+      if (item.isAvailable === false) return false
+      const itemCatId = item.categoryId || item.category?.id || 'uncategorized'
+      if (activeCat !== 'ALL' && itemCatId !== activeCat) return false
+      if (q && !item.name.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [menu, activeCat, search])
 
-  const filteredMenu = menuItems.filter(item => {
-    const matchesCategory = activeCategoryId === 'All' || item.categoryId === activeCategoryId
-    const matchesSearch = !searchQuery || item.name.toLowerCase().includes(searchQuery.toLowerCase())
-    return matchesCategory && matchesSearch
-  })
+  const groupedSections = useMemo(() => {
+    const catMap = new Map<string, string>()
+    categories.forEach((c) => catMap.set(c.id, c.name))
+    const buckets = new Map<string, { title: string; items: MenuItem[] }>()
+
+    filteredItems.forEach((item) => {
+      const cid = item.categoryId || item.category?.id || 'other'
+      const cname = item.category?.name || catMap.get(cid) || 'Menu Items'
+      if (!buckets.has(cid)) buckets.set(cid, { title: cname, items: [] })
+      buckets.get(cid)!.items.push(item)
+    })
+
+    return Array.from(buckets.entries())
+  }, [filteredItems, categories])
+
+  const cartMap = useMemo(() => {
+    const m = new Map<string, number>()
+    cart.forEach((c) => m.set(c.itemId, c.quantity))
+    return m
+  }, [cart])
 
   const addToCart = (item: MenuItem) => {
-    if (!item.is_available) {
-      toast.error(`${item.name} is currently unavailable`)
-      return
-    }
-    setCart(prev => {
-      const existing = prev.find(c => c.item.id === item.id)
-      if (existing) {
-        return prev.map(c => c.item.id === item.id ? { ...c, qty: c.qty + 1 } : c)
+    setCart((prev) => {
+      const idx = prev.findIndex((c) => c.itemId === item.id)
+      if (idx >= 0) {
+        const next = [...prev]
+        next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 }
+        return next
       }
-      return [...prev, { item, qty: 1 }]
+      return [
+        ...prev,
+        {
+          itemId: item.id,
+          name: item.name,
+          price: Number(item.price || 0),
+          quantity: 1,
+          emoji: item.emoji || guessDishEmoji(item.name),
+        },
+      ]
     })
   }
 
-  const updateQty = (id: string, delta: number) => {
-    setCart(prev => prev.map(c => {
-      if (c.item.id === id) {
-        const newQty = Math.max(0, c.qty + delta)
-        return { ...c, qty: newQty }
-      }
-      return c
-    }).filter(c => c.qty > 0))
+  const updateQty = (itemId: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((c) => (c.itemId === itemId ? { ...c, quantity: c.quantity + delta } : c))
+        .filter((c) => c.quantity > 0)
+    )
   }
 
-  // No GST — total = subtotal
-  const subtotal = cart.reduce((acc, curr) => acc + (curr.item.price * curr.qty), 0)
+  const removeItem = (itemId: string) => {
+    setCart((prev) => prev.filter((c) => c.itemId !== itemId))
+  }
 
-  const handleCreateOrder = async () => {
-    if (cart.length === 0) { toast.error('Cart is empty'); return }
-    if (orderType === 'Dine-In' && !selectedTableId) { toast.error('Please select a table for Dine-In'); return }
-    
-    setIsPlacing(true)
+  const totalItems = cart.reduce((s, c) => s + c.quantity, 0)
+  const subtotal = cart.reduce((s, c) => s + c.price * c.quantity, 0)
+
+  const activeTable = tables.find((t) => t.id === selectedTableId)
+
+  const handleCheckout = async () => {
+    if (cart.length === 0) return
+    if (orderType === 'DineIn' && !selectedTableId) {
+      toast.error('Please select a table for Dine-In')
+      return
+    }
+    setSubmitting(true)
     try {
-      let tableId = selectedTableId
-      if (orderType !== 'Dine-In') {
-        const takeawayTable = tables.find(t => 
-          t.table_number.toLowerCase() === 'takeaway' || 
-          t.table_number.toLowerCase() === 'delivery'
-        )
-        tableId = takeawayTable?.id ?? tables[0]?.id ?? ''
-      }
-
       const payload = {
         restaurantId: user?.restaurantId,
         outletId: user?.outletId,
-        tableId,
+        tableId: orderType === 'DineIn' ? selectedTableId : undefined,
         customerSessionId: `pos-${Date.now()}`,
-        orderType: orderType === 'Dine-In' ? 'DineIn' : orderType,
-        items: cart.map(c => ({ itemId: c.item.id, quantity: c.qty })),
-        paymentStatus: 'Paid'
+        orderType,
+        items: cart.map((c) => ({ itemId: c.itemId, quantity: c.quantity })),
+        paymentStatus: 'Paid',
+        paymentMethod: payMethod,
       }
 
-      const { data } = await apiClient.post('/orders', payload)
-      
-      toast.success(`Order #${data.id.slice(-6).toUpperCase()} placed!`)
+      const res = await apiClient.post('/orders', payload)
+      const created = res.data || {}
 
-      // Print KOT using the selected utility
-      if (window.ipcRenderer) {
-        const printer = selectedPrinter || printers[0]?.name
-        if (!printer) {
-          toast.error('No printer selected. KOT not printed.')
-        } else {
-          try {
-            // Reconstruct a minimal Order object to match the expected format of printKOT
-            const mockOrder: Order = {
-              id: data.id,
-              tableId: tableId,
-              table: tables.find(t => t.id === tableId),
-              orderType: orderType === 'Dine-In' ? 'DineIn' : orderType,
-              items: cart.map(c => ({
-                name: c.item.name,
-                quantity: c.qty,
-                unitPrice: c.item.price
-              })),
-              subtotal: subtotal,
-              tax: 0,
-              total: subtotal,
-              status: 'Pending',
-              createdAt: new Date().toISOString()
-            }
-            await printKOT(mockOrder, printer)
-            toast.success('KOT sent to printer!')
-          } catch (e: any) {
-            toast.error(e.message || 'Failed to print KOT')
-          }
+      if (autoPrint && selectedPrinter) {
+        const printableOrder: PrintableOrder = {
+          id: created.id || `POS-${Date.now().toString().slice(-4)}`,
+          createdAt: created.createdAt || new Date().toISOString(),
+          orderType,
+          subtotal,
+          tax: 0,
+          total: subtotal,
+          status: 'Pending',
+          table: activeTable
+            ? { id: activeTable.id, table_number: String(activeTable.tableNumber) }
+            : null,
+          items: cart.map((c) => ({
+            name: c.name,
+            quantity: c.quantity,
+            unitPrice: c.price,
+          })),
+        }
+        try {
+          await printKOT(printableOrder, selectedPrinter)
+        } catch (printErr) {
+          console.error('KOT print error:', printErr)
         }
       }
 
+      toast.success('Order placed & KOT sent')
       setCart([])
-      setSelectedTableId('')
-    } catch (e: any) {
-      console.error("Order completion failed", e)
-      toast.error(e.response?.data?.message || 'Order failed. Please try again.')
+      setBillOpen(false)
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Failed to place order')
     } finally {
-      setIsPlacing(false)
+      setSubmitting(false)
     }
   }
 
+  const scrollCats = (delta: number) => {
+    catsScrollRef.current?.scrollBy({ left: delta, behavior: 'smooth' })
+  }
+
   return (
-    <div className="flex h-full bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-white overflow-hidden transition-colors duration-300">
-      
-      {/* LEFT PANE: Menu & Categories */}
-      <div className="flex-1 flex flex-col border-r border-zinc-200 dark:border-zinc-900">
-        
-        {/* Header: Order Type, Table & Search */}
-        <div className="p-4 bg-white dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-4 shadow-sm z-10 transition-colors duration-300 flex-wrap">
-          <div className="flex bg-zinc-100 dark:bg-zinc-950 rounded-lg p-1 border border-zinc-200 dark:border-zinc-800">
-            {(['Dine-In', 'Takeaway', 'Delivery'] as OrderType[]).map((type) => (
-              <button
-                key={type}
-                onClick={() => setOrderType(type)}
-                className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${
-                  orderType === type 
-                    ? 'bg-accent shadow-lg text-white' 
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
-                }`}
-              >
-                {type}
-              </button>
+    <div className="posw">
+      {/* Main POS Menu Side */}
+      <div className="pm">
+        {/* Mobile / Touch Table Selector Bar */}
+        {orderType === 'DineIn' && (
+          <button
+            type="button"
+            className={`tbar ${selectedTableId ? 'set' : ''}`}
+            onClick={() => setTableSheetOpen(true)}
+          >
+            <span className="tl2">
+              <PosIcon name="dine" size={20} />
+              <div>
+                <small>Selected Table</small>
+                <b>{activeTable ? `Table ${activeTable.tableNumber}` : 'Tap to choose table'}</b>
+              </div>
+            </span>
+            <PosIcon name="chev" size={18} />
+          </button>
+        )}
+
+        {/* Toolbar */}
+        <div className="ptb">
+          <button
+            type="button"
+            className={`btn o ${autoPrint ? 'on' : ''}`}
+            onClick={() => {
+              const next = !autoPrint
+              setAutoPrint(next)
+              localStorage.setItem('onomex_auto_print_enabled', String(next))
+            }}
+          >
+            <PosIcon name="print" size={16} />
+            <span>Auto Print: {autoPrint ? 'ON' : 'OFF'}</span>
+          </button>
+
+          <select
+            value={selectedPrinter}
+            onChange={(e) => {
+              setSelectedPrinter(e.target.value)
+              localStorage.setItem('onomex_kot_printer', e.target.value)
+            }}
+            aria-label="KOT Printer"
+          >
+            <option value="">Default KOT Printer</option>
+            {printers.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
             ))}
-          </div>
+          </select>
 
-          {orderType === 'Dine-In' && (
-            <div className="flex items-center gap-3">
-              <span className="text-sm font-medium text-zinc-400">Table:</span>
-              <select 
-                value={selectedTableId} 
-                onChange={(e) => setSelectedTableId(e.target.value)}
-                className="bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white rounded-lg px-3 py-2 text-sm outline-none focus:border-accent"
-              >
-                <option value="">Select Table</option>
-                {tables.map(t => <option key={t.id} value={t.id}>{t.table_number}</option>)}
-              </select>
-            </div>
-          )}
-
-          {/* Search Bar */}
-          <div className="flex-1 relative max-w-xs ml-auto">
-            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
+          <div className="srch">
+            <PosIcon name="search" size={16} />
             <input
               type="text"
-              placeholder="Search items..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              className="w-full bg-zinc-100 dark:bg-zinc-800 border border-transparent focus:border-accent rounded-lg pl-9 pr-4 py-2 text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 outline-none transition-all"
+              placeholder="Search dishes..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-
-          {/* Printer selector */}
-          {printers.length > 0 && (
-            <div className="flex items-center gap-2">
-              <select 
-                value={selectedPrinter} 
-                onChange={e => { setSelectedPrinter(e.target.value); localStorage.setItem('onomex_kot_printer', e.target.value) }}
-                className="bg-zinc-100 dark:bg-zinc-800 border-none rounded-lg px-2 py-2 text-xs text-zinc-600 dark:text-zinc-300 focus:ring-1 focus:ring-accent max-w-[130px]"
-              >
-                {printers.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}
-              </select>
-              <label className="flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-400 cursor-pointer">
-                <input 
-                  type="checkbox" 
-                  checked={autoPrint}
-                  onChange={(e) => {
-                    setAutoPrint(e.target.checked)
-                    localStorage.setItem('onomex_auto_print_kot', e.target.checked ? 'true' : 'false')
-                  }}
-                  className="rounded border-zinc-300 text-accent focus:ring-accent w-3 h-3"
-                />
-                Auto-print
-              </label>
-            </div>
-          )}
         </div>
 
-        <div className="flex flex-1 overflow-hidden">
-          {/* Categories Sidebar */}
-          <div className="w-32 bg-zinc-50 dark:bg-zinc-900/50 border-r border-zinc-200 dark:border-zinc-800 overflow-y-auto">
+        {/* Body: Mode Rail + Category Tabs + Dish Grid */}
+        <div className="pbody">
+          <div className="vn" aria-label="Order Mode">
             <button
-              onClick={() => setActiveCategoryId('All')}
-              className={`w-full text-left px-4 py-4 text-xs font-semibold uppercase tracking-tighter transition-all border-l-4 ${
-                activeCategoryId === 'All' 
-                  ? 'border-accent bg-accent/10 text-accent dark:text-accent' 
-                  : 'border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800/50'
-              }`}
+              type="button"
+              className={orderType === 'DineIn' ? 'on' : ''}
+              onClick={() => setOrderType('DineIn')}
             >
-              All Items
+              <PosIcon name="dine" size={20} />
+              <span>Dine-in</span>
             </button>
-            {categories.map(cat => {
-              // Count items in category to detect empty ones
-              const count = menuItems.filter(i => i.categoryId === cat.id).length
-              return (
-                <button
-                  key={cat.id}
-                  onClick={() => setActiveCategoryId(cat.id)}
-                  className={`w-full text-left px-4 py-4 text-xs font-semibold uppercase tracking-tighter transition-all border-l-4 ${
-                    activeCategoryId === cat.id 
-                      ? 'border-accent bg-accent/10 text-accent dark:text-accent' 
-                      : 'border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800/50'
-                  }`}
-                >
-                  {cat.name}
-                  {count === 0 && <span className="block text-[9px] text-zinc-400 font-normal normal-case">No items</span>}
-                </button>
-              )
-            })}
+            <button
+              type="button"
+              className={orderType === 'Takeaway' ? 'on' : ''}
+              onClick={() => setOrderType('Takeaway')}
+            >
+              <PosIcon name="bag" size={20} />
+              <span>Takeaway</span>
+            </button>
+            <button
+              type="button"
+              className={orderType === 'Delivery' ? 'on' : ''}
+              onClick={() => setOrderType('Delivery')}
+            >
+              <PosIcon name="truck" size={20} />
+              <span>Delivery</span>
+            </button>
+            <button
+              type="button"
+              className="eb"
+              onClick={() => navigate('/recipes')}
+              title="Edit Menu & Recipes"
+            >
+              <PosIcon name="edit" size={20} />
+              <span>Edit Menu</span>
+            </button>
           </div>
 
-          {/* Menu Grid */}
-          <div className="flex-1 p-6 overflow-y-auto bg-zinc-50 dark:bg-zinc-950 transition-colors duration-300">
-            {filteredMenu.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-zinc-400">
-                <Search size={40} className="mb-3 opacity-30" />
-                <p className="font-medium">
-                  {searchQuery ? `No results for "${searchQuery}"` : 'No items in this category'}
-                </p>
-                <p className="text-sm mt-1 text-zinc-500">
-                  {searchQuery ? 'Try a different search term.' : 'Items may be added from the inventory.'}
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                {filteredMenu.map(item => (
+          <div className="pc">
+            {/* Scrollable Category Tabs */}
+            <div className="ct">
+              <button type="button" onClick={() => scrollCats(-180)} aria-label="Scroll left">
+                «
+              </button>
+              <div ref={catsScrollRef}>
+                <button
+                  type="button"
+                  className={activeCat === 'ALL' ? 'on' : ''}
+                  onClick={() => setActiveCat('ALL')}
+                >
+                  All Items ({menu.filter((m) => m.isAvailable !== false).length})
+                </button>
+                {categories.map((c) => (
                   <button
-                    key={item.id}
-                    onClick={() => addToCart(item)}
-                    className={`relative flex flex-col items-start p-4 rounded-2xl border text-left transition-all ${
-                      item.is_available 
-                        ? 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-accent hover:bg-zinc-50 hover:dark:bg-zinc-800 cursor-pointer active:scale-95' 
-                        : 'border-zinc-200 dark:border-zinc-900 bg-zinc-100 dark:bg-zinc-950/50 opacity-50 cursor-not-allowed'
-                    }`}
+                    key={c.id}
+                    type="button"
+                    className={activeCat === c.id ? 'on' : ''}
+                    onClick={() => setActiveCat(c.id)}
                   >
-                    <div className="font-semibold text-zinc-900 dark:text-zinc-100 line-clamp-2 min-h-[2.5rem]">
-                      {item.name}
-                    </div>
-                    <div className="mt-auto pt-4 flex items-center justify-between w-full">
-                      <span className="text-accent font-medium">₹{item.price}</span>
-                      {!item.is_available && <span className="text-xs text-red-500 font-medium bg-red-500/10 px-2 py-1 rounded">86'd</span>}
-                    </div>
+                    {c.name}
                   </button>
                 ))}
               </div>
-            )}
+              <button type="button" onClick={() => scrollCats(180)} aria-label="Scroll right">
+                »
+              </button>
+            </div>
+
+            {/* Menu Grid */}
+            <div className="ps">
+              {loading ? (
+                <div className="empty">Loading menu items...</div>
+              ) : groupedSections.length === 0 ? (
+                <div className="empty">No matching menu items found.</div>
+              ) : (
+                groupedSections.map(([cid, section]) => (
+                  <div key={cid}>
+                    <div className="sh2">
+                      <h3>{section.title}</h3>
+                      <small>{section.items.length} items</small>
+                    </div>
+                    <div className="ig">
+                      {section.items.map((item) => {
+                        const qty = cartMap.get(item.id) || 0
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={`it ${qty > 0 ? 'sel' : ''}`}
+                            onClick={() => addToCart(item)}
+                          >
+                            <div style={{ fontSize: 26 }}>{item.emoji || guessDishEmoji(item.name)}</div>
+                            <b>{item.name}</b>
+                            <span className="pr">₹{Number(item.price || 0).toFixed(0)}</span>
+                            {qty > 0 && <small>{qty} added</small>}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         </div>
       </div>
 
-      {/* RIGHT PANE: Cart & Checkout */}
-      <div className="w-96 bg-white dark:bg-zinc-900 flex flex-col shadow-[0_0_40px_rgba(0,0,0,0.1)] dark:shadow-[0_0_40px_rgba(0,0,0,0.5)] z-20 relative transition-colors duration-300">
-        <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-sm z-10">
-          <h2 className="text-lg font-bold">Current Order</h2>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">{orderType} {selectedTableId ? `• Table ${tables.find(t => t.id === selectedTableId)?.table_number ?? ''}` : ''}</p>
+      {/* Right Current Bill Panel */}
+      <aside className={`bill ${billOpen ? 'open' : ''}`}>
+        <div className="bh">
+          <div>
+            <h3 style={{ margin: 0 }}>Current Bill</h3>
+            <small style={{ color: 'var(--mu)' }}>
+              {totalItems} item{totalItems === 1 ? '' : 's'} · {orderType}
+            </small>
+          </div>
+          {orderType === 'DineIn' && (
+            <select
+              value={selectedTableId}
+              onChange={(e) => setSelectedTableId(e.target.value)}
+              aria-label="Select Table"
+            >
+              <option value="">Pick Table</option>
+              {tables.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Table {t.tableNumber} {t.status === 'Occupied' ? '(Busy)' : ''}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            className="bx"
+            onClick={() => setBillOpen(false)}
+            aria-label="Close bill"
+          >
+            <PosIcon name="x" size={18} />
+          </button>
         </div>
 
-        {/* Cart Items */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        <div className="bb">
           {cart.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-zinc-500">
-              <svg className="w-12 h-12 mb-3 opacity-20" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z" />
-              </svg>
-              <p>Cart is empty</p>
+            <div className="empty" style={{ marginTop: 20 }}>
+              Tap dishes on the left to add items to the bill.
             </div>
           ) : (
-            cart.map(c => (
-              <div key={c.item.id} className="flex items-center gap-3 bg-zinc-50 dark:bg-zinc-950 p-3 rounded-xl border border-zinc-200 dark:border-zinc-800">
-                <div className="flex-1 min-w-0">
-                  <h4 className="font-medium text-sm truncate">{c.item.name}</h4>
-                  <p className="text-zinc-500 dark:text-zinc-400 text-xs mt-0.5">₹{c.item.price} × {c.qty}</p>
+            cart.map((c) => (
+              <div key={c.itemId} className="ci">
+                <div className="em">{c.emoji}</div>
+                <div>
+                  <b>{c.name}</b>
+                  <span style={{ color: 'var(--bl)', fontWeight: 600 }}>
+                    ₹{(c.price * c.quantity).toFixed(0)}
+                  </span>
                 </div>
-                <div className="flex items-center gap-2 bg-white dark:bg-zinc-900 rounded-lg p-1 border border-zinc-200 dark:border-zinc-800">
-                  <button onClick={() => updateQty(c.item.id, -1)} className="w-7 h-7 flex items-center justify-center rounded bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-600 dark:text-zinc-300">-</button>
-                  <span className="w-4 text-center text-sm font-medium">{c.qty}</span>
-                  <button onClick={() => updateQty(c.item.id, 1)} className="w-7 h-7 flex items-center justify-center rounded bg-accent hover:bg-accent text-white">+</button>
-                </div>
-                <div className="w-16 text-right font-medium text-sm">
-                  ₹{c.item.price * c.qty}
+                <div className="rt">
+                  <button
+                    type="button"
+                    className="x"
+                    onClick={() => removeItem(c.itemId)}
+                    title="Remove item"
+                  >
+                    <PosIcon name="trash" size={16} />
+                  </button>
+                  <div className="qty">
+                    <button type="button" onClick={() => updateQty(c.itemId, -1)}>
+                      -
+                    </button>
+                    <span>{c.quantity}</span>
+                    <button type="button" onClick={() => updateQty(c.itemId, 1)}>
+                      +
+                    </button>
+                  </div>
                 </div>
               </div>
             ))
           )}
         </div>
 
-        {/* Totals & Checkout */}
-        <div className="p-4 bg-zinc-50 dark:bg-zinc-950 border-t border-zinc-200 dark:border-zinc-800 mt-auto transition-colors duration-300">
-          <div className="space-y-2 mb-4">
-            <div className="flex justify-between text-lg font-bold text-zinc-900 dark:text-white pt-2">
-              <span>Total</span>
-              <span>₹{subtotal.toFixed(2)}</span>
-            </div>
+        <div className="bf">
+          <div className="pyh">Select Payment</div>
+          <div className="pays2">
+            <button
+              type="button"
+              className={payMethod === 'Cash' ? 'on' : ''}
+              onClick={() => setPayMethod('Cash')}
+            >
+              <PosIcon name="cash" size={20} />
+              <span>
+                Cash
+                <em className="pw">Instant</em>
+              </span>
+            </button>
+            <button
+              type="button"
+              className={payMethod === 'Card' ? 'on' : ''}
+              onClick={() => setPayMethod('Card')}
+            >
+              <PosIcon name="card" size={20} />
+              <span>
+                Card
+                <em className="pw">POS Swipe</em>
+              </span>
+            </button>
+            <button
+              type="button"
+              className={payMethod === 'UPI' ? 'on' : ''}
+              onClick={() => setPayMethod('UPI')}
+            >
+              <PosIcon name="upi" size={20} />
+              <span>
+                UPI
+                <em className="pw">QR / Scan</em>
+              </span>
+            </button>
           </div>
-          
-          <button 
-            onClick={handleCreateOrder}
-            disabled={isPlacing || cart.length === 0}
-            className="w-full bg-accent hover:bg-accent active:bg-accent-dark text-white font-bold py-4 rounded-xl shadow-[0_0_20px_rgba(101,163,13,0.3)] transition-all flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+
+          <div className="tot">
+            <span>Total</span>
+            <span>₹{subtotal.toFixed(0)}</span>
+          </div>
+
+          <button
+            type="button"
+            className="btn kb"
+            disabled={submitting || cart.length === 0}
+            onClick={handleCheckout}
           >
-            {isPlacing ? (
-              <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-            ) : (
-              <>
-                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-                </svg>
-                Pay & Print KOT
-              </>
-            )}
+            {submitting ? 'Processing KOT...' : 'Process & Print KOT'}
           </button>
         </div>
-      </div>
+      </aside>
+
+      {/* Mobile Drawer Backdrop + Bill Floating Trigger */}
+      <div className="bk" onClick={() => setBillOpen(false)} />
+      <button type="button" className="cb" onClick={() => setBillOpen(true)}>
+        <span>
+          {totalItems} item{totalItems === 1 ? '' : 's'} · ₹{subtotal.toFixed(0)}
+        </span>
+        <span>View Bill →</span>
+      </button>
+
+      {/* Touch Table Selector Modal Sheet */}
+      {tableSheetOpen && (
+        <>
+          <div className="tkbk" onClick={() => setTableSheetOpen(false)} />
+          <div className="tks" role="dialog" aria-label="Choose Table">
+            <div className="tkh">
+              <h3 style={{ margin: 0 }}>Select Table</h3>
+              <button
+                type="button"
+                className="mx"
+                onClick={() => setTableSheetOpen(false)}
+                aria-label="Close"
+              >
+                <PosIcon name="x" size={18} />
+              </button>
+            </div>
+            <div className="tkg">
+              {tables.map((t) => {
+                const isSel = t.id === selectedTableId
+                const isOcc = t.status === 'Occupied'
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`tk ${isSel ? 'sel' : isOcc ? 'occ' : ''}`}
+                    onClick={() => {
+                      setSelectedTableId(t.id)
+                      setTableSheetOpen(false)
+                    }}
+                  >
+                    <b>T{t.tableNumber}</b>
+                    <small>{isSel ? 'Selected' : isOcc ? 'Occupied' : 'Free'}</small>
+                  </button>
+                )
+              })}
+            </div>
+            <div className="tkl">
+              <span>
+                <i className="d" /> Free Table
+              </span>
+              <span>
+                <i className="d o" /> Occupied
+              </span>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   )
 }

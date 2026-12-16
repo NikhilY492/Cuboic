@@ -144,11 +144,14 @@ app.whenReady().then(() => {
       await PosPrinter.print(data, {
         printerName,
         preview: false,
+        pageSize: width,
         width,
         margin: '0 0 0 0',
         copies,
         timeOutPerLine: 5000,
         silent,
+        printBackground: true,
+        color: false,
         boolean: true, // fixing rogue type error from package
         pathTemplate: templatePath
       } as any);

@@ -1,339 +1,667 @@
-import { useState, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import * as XLSX from 'xlsx'
+import toast from 'react-hot-toast'
 import { apiClient } from '../api/apiClient'
 import { useAuth } from '../contexts/AuthContext'
-import * as XLSX from 'xlsx'
+import { HexBadge, PosIcon } from '../components/PosIcons'
 
-type MenuItem = { id: string; name: string; category?: string; price?: number; veg?: boolean }
-type InventoryItem = { id: string; name: string; unit: string }
-
-type Ingredient = {
-  inventoryItemId: string
+interface MenuItem {
+  id: string
   name: string
-  quantity: number
+  price: number
+  categoryId?: string
+  category?: { id: string; name: string }
+}
+
+interface InventoryItem {
+  id: string
+  name: string
   unit: string
+  costPerUnit: number
+  currentStock: number
+}
+
+interface BomEntry {
+  inventoryItemId: string
+  quantityRequired: number
+  inventoryItem?: InventoryItem
+}
+
+interface RecipeData {
+  id?: string
+  menuItemId: string
+  instructions?: string
+  ingredients: BomEntry[]
 }
 
 export default function RecipesPage() {
   const { user } = useAuth()
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
   const [menuItems, setMenuItems] = useState<MenuItem[]>([])
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([])
-  
-  const [selectedMenuId, setSelectedMenuId] = useState<string>('')
-  const [ingredients, setIngredients] = useState<Ingredient[]>([])
+  const [recipeMap, setRecipeMap] = useState<Record<string, RecipeData>>({})
+  const [loading, setLoading] = useState(true)
+
+  const [activeCat, setActiveCat] = useState('ALL')
+  const [search, setSearch] = useState('')
+
+  // Edit Recipe BOM Modal
+  const [editingDish, setEditingDish] = useState<MenuItem | null>(null)
+  const [bomRows, setBomRows] = useState<BomEntry[]>([])
   const [instructions, setInstructions] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [addInvId, setAddInvId] = useState('')
+  const [addInvQty, setAddInvQty] = useState('1')
+  const [savingBom, setSavingBom] = useState(false)
 
-  // 1. Fetch Menu & Inventory on mount
-  useEffect(() => {
-    const fetchData = async () => {
-      if (!user?.restaurantId || !user?.outletId) return
-      try {
-        const [menuRes, invRes] = await Promise.all([
-          apiClient.get(`/menu?restaurantId=${user.restaurantId}`),
-          apiClient.get(`/inventory/items?outletId=${user.outletId}`)
-        ])
-        setMenuItems(menuRes.data)
-        setInventoryItems(invRes.data)
-        if (menuRes.data.length > 0) {
-          setSelectedMenuId(menuRes.data[0].id)
-        }
-      } catch (e) {
-        console.error("Failed to fetch data for recipes", e)
+  // New Recipe / Menu Dish Modal
+  const [newDishOpen, setNewDishOpen] = useState(false)
+  const [newDishName, setNewDishName] = useState('')
+  const [newDishPrice, setNewDishPrice] = useState('')
+  const [newDishCat, setNewDishCat] = useState('Main Course')
+
+  const loadData = useCallback(async () => {
+    setLoading(true)
+    try {
+      const rId = user?.restaurantId
+      const oId = user?.outletId
+      const [menuRes, invRes, recRes] = await Promise.allSettled([
+        apiClient.get('/menu', { params: { restaurantId: rId } }),
+        apiClient.get('/inventory/items', { params: { outletId: oId } }),
+        apiClient.get('/recipes', { params: { restaurantId: rId } }),
+      ])
+
+      const loadedMenu: MenuItem[] = menuRes.status === 'fulfilled' ? menuRes.value.data || [] : []
+      const loadedInv: InventoryItem[] = invRes.status === 'fulfilled' ? invRes.value.data || [] : []
+      setMenuItems(loadedMenu)
+      setInventoryItems(loadedInv)
+      if (loadedInv.length > 0 && !addInvId) setAddInvId(loadedInv[0].id)
+
+      const map: Record<string, RecipeData> = {}
+      if (recRes.status === 'fulfilled' && Array.isArray(recRes.value.data)) {
+        recRes.value.data.forEach((r: any) => {
+          if (r.menuItemId) {
+            map[r.menuItemId] = {
+              id: r.id,
+              menuItemId: r.menuItemId,
+              instructions: r.instructions || '',
+              ingredients: (r.ingredients || []).map((ing: any) => ({
+                inventoryItemId: ing.inventoryItemId || ing.inventoryItem?.id,
+                quantityRequired: Number(ing.quantityRequired ?? ing.quantity ?? 0),
+                inventoryItem: ing.inventoryItem,
+              })),
+            }
+          }
+        })
       }
+      setRecipeMap(map)
+    } catch (err) {
+      console.error('Recipes load error', err)
+      toast.error('Failed to load recipes & menu')
+    } finally {
+      setLoading(false)
     }
-    fetchData()
-  }, [user])
+  }, [user?.restaurantId, user?.outletId])
 
-  // 2. Fetch existing recipe when selected menu changes
   useEffect(() => {
-    const fetchRecipe = async () => {
-      if (!selectedMenuId) return
-      setLoading(true)
-      try {
-        const { data } = await apiClient.get(`/recipes/menu-item/${selectedMenuId}`)
-        if (data) {
-          setIngredients(data.ingredients.map((ing: any) => ({
-            inventoryItemId: ing.inventoryItemId,
-            name: ing.inventoryItem.name,
-            quantity: ing.quantity,
-            unit: ing.inventoryItem.unit
-          })))
-          setInstructions(data.instructions || '')
-        } else {
-          setIngredients([])
-          setInstructions('')
-        }
-      } catch (e) {
-        // 404 or no recipe exists is fine, just reset
-        setIngredients([])
+    loadData()
+  }, [loadData])
+
+  const invById = useMemo(() => {
+    const m = new Map<string, InventoryItem>()
+    inventoryItems.forEach((i) => m.set(i.id, i))
+    return m
+  }, [inventoryItems])
+
+  const dishStats = useMemo(() => {
+    return menuItems.map((dish) => {
+      const rec = recipeMap[dish.id]
+      const ingredients = rec?.ingredients || []
+      const cost = ingredients.reduce((s, ing) => {
+        const inv = ing.inventoryItem || invById.get(ing.inventoryItemId)
+        return s + Number(inv?.costPerUnit || 0) * Number(ing.quantityRequired || 0)
+      }, 0)
+      const price = Number(dish.price || 0)
+      const profit = Math.max(0, price - cost)
+      const marginPct = price > 0 ? Math.round((profit / price) * 100) : 0
+      const hasMissingStock = ingredients.some((ing) => {
+        const inv = ing.inventoryItem || invById.get(ing.inventoryItemId)
+        return !inv || inv.currentStock <= 0
+      })
+      const catName = dish.category?.name || 'Menu Items'
+      return {
+        dish,
+        catName,
+        ingredients,
+        cost,
+        price,
+        profit,
+        marginPct,
+        hasMissingStock,
+      }
+    })
+  }, [menuItems, recipeMap, invById])
+
+  const categories = useMemo(
+    () => Array.from(new Set(dishStats.map((d) => d.catName))),
+    [dishStats]
+  )
+
+  const avgMargin = useMemo(() => {
+    const withCost = dishStats.filter((d) => d.ingredients.length > 0)
+    if (withCost.length === 0) return 0
+    return Math.round(withCost.reduce((s, d) => s + d.marginPct, 0) / withCost.length)
+  }, [dishStats])
+
+  const missingBomCount = dishStats.filter((d) => d.ingredients.length === 0).length
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return dishStats.filter((d) => {
+      if (activeCat !== 'ALL' && d.catName !== activeCat) return false
+      if (q && !d.dish.name.toLowerCase().includes(q) && !d.catName.toLowerCase().includes(q)) {
+        return false
+      }
+      return true
+    })
+  }, [dishStats, activeCat, search])
+
+  const grouped = useMemo(() => {
+    const map = new Map<string, typeof filtered>()
+    filtered.forEach((d) => {
+      if (!map.has(d.catName)) map.set(d.catName, [])
+      map.get(d.catName)!.push(d)
+    })
+    return Array.from(map.entries())
+  }, [filtered])
+
+  const openEditor = async (dish: MenuItem) => {
+    setEditingDish(dish)
+    const cached = recipeMap[dish.id]
+    if (cached) {
+      setBomRows(cached.ingredients)
+      setInstructions(cached.instructions || '')
+      return
+    }
+    try {
+      const res = await apiClient.get(`/recipes/menu-item/${dish.id}`)
+      const rec = res.data
+      if (rec) {
+        setBomRows(
+          (rec.ingredients || []).map((ing: any) => ({
+            inventoryItemId: ing.inventoryItemId || ing.inventoryItem?.id,
+            quantityRequired: Number(ing.quantityRequired ?? ing.quantity ?? 0),
+            inventoryItem: ing.inventoryItem,
+          }))
+        )
+        setInstructions(rec.instructions || '')
+      } else {
+        setBomRows([])
         setInstructions('')
-      } finally {
-        setLoading(false)
       }
+    } catch {
+      setBomRows([])
+      setInstructions('')
     }
-    fetchRecipe()
-  }, [selectedMenuId])
-
-  const activeMenuItem = menuItems.find(m => m.id === selectedMenuId)
-
-  const handleAddIngredient = (invId: string) => {
-    if (!invId) return
-    const invItem = inventoryItems.find(i => i.id === invId)
-    if (!invItem) return
-    
-    if (ingredients.some(ing => ing.inventoryItemId === invId)) return
-
-    setIngredients([...ingredients, { 
-      inventoryItemId: invItem.id, 
-      name: invItem.name, 
-      quantity: 0, 
-      unit: invItem.unit 
-    }])
   }
 
-  const handleUpdateIngredient = (invId: string, quantity: number) => {
-    setIngredients(prev => prev.map(ing => ing.inventoryItemId === invId ? { ...ing, quantity } : ing))
+  const handleAddBomIngredient = () => {
+    if (!addInvId) return
+    const qty = Math.max(0.01, Number(addInvQty || 1))
+    setBomRows((prev) => {
+      const existing = prev.findIndex((r) => r.inventoryItemId === addInvId)
+      if (existing >= 0) {
+        const next = [...prev]
+        next[existing] = {
+          ...next[existing],
+          quantityRequired: next[existing].quantityRequired + qty,
+        }
+        return next
+      }
+      return [
+        ...prev,
+        {
+          inventoryItemId: addInvId,
+          quantityRequired: qty,
+          inventoryItem: invById.get(addInvId),
+        },
+      ]
+    })
   }
 
-  const handleRemoveIngredient = (invId: string) => {
-    setIngredients(prev => prev.filter(ing => ing.inventoryItemId !== invId))
-  }
-
-  const handleSaveRecipe = async () => {
-    if (!selectedMenuId) return
+  const handleSaveBom = async () => {
+    if (!editingDish) return
+    setSavingBom(true)
     try {
       await apiClient.post('/recipes', {
-        menuItemId: selectedMenuId,
-        ingredients: ingredients.map(ing => ({
-          inventoryItemId: ing.inventoryItemId,
-          quantity: ing.quantity
+        menuItemId: editingDish.id,
+        instructions,
+        ingredients: bomRows.map((r) => ({
+          inventoryItemId: r.inventoryItemId,
+          quantityRequired: Number(r.quantityRequired),
         })),
-        instructions
       })
-      alert(`Recipe for ${activeMenuItem?.name} saved successfully!`)
-    } catch (e) {
-      console.error("Save recipe failed", e)
-      alert("Failed to save recipe")
+      toast.success(`Recipe saved for ${editingDish.name}`)
+      setEditingDish(null)
+      loadData()
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Failed to save recipe')
+    } finally {
+      setSavingBom(false)
     }
   }
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const fetchMenu = async () => {
-      if (!user?.restaurantId) return;
-      try {
-        const { data } = await apiClient.get(`/menu?restaurantId=${user.restaurantId}`);
-        setMenuItems(data);
-      } catch (e) {
-        console.error("Failed to fetch menu", e);
+  const handleCreateDish = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!newDishName.trim()) return
+    try {
+      let categoryId: string | undefined
+      const catMatch = menuItems.find(
+        (m) => m.category?.name?.toLowerCase() === newDishCat.trim().toLowerCase()
+      )?.category?.id
+      if (catMatch) {
+        categoryId = catMatch
+      } else {
+        const catRes = await apiClient.post('/categories', {
+          name: newDishCat.trim() || 'Main Course',
+        })
+        categoryId = catRes.data?.id
       }
-  };
+
+      const menuRes = await apiClient.post('/menu', {
+        name: newDishName.trim(),
+        price: Number(newDishPrice || 0),
+        categoryId,
+        isAvailable: true,
+      })
+      toast.success(`Created dish "${newDishName}"`)
+      setNewDishOpen(false)
+      setNewDishName('')
+      setNewDishPrice('')
+      await loadData()
+      if (menuRes.data) openEditor(menuRes.data)
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Failed to create dish')
+    }
+  }
 
   const handleExportMenu = () => {
-    if (menuItems.length === 0) return alert('No data to export');
+    const rows = dishStats.map((d) => ({
+      Dish: d.dish.name,
+      Category: d.catName,
+      Price: d.price,
+      Cost: Number(d.cost.toFixed(2)),
+      MarginPct: d.marginPct,
+      Ingredients: d.ingredients.length,
+    }))
+    const ws = XLSX.utils.json_to_sheet(rows)
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, 'Menu')
+    XLSX.writeFile(wb, `onomex-recipes-${new Date().toISOString().split('T')[0]}.xlsx`)
+    toast.success('Menu exported to Excel')
+  }
 
-    const worksheetData = menuItems.map(item => ({
-      'ID (Do Not Edit)': item.id,
-      'Name': item.name,
-      'Category': item.category || 'General',
-      'Price (₹)': item.price || 0,
-      'Vegetarian': item.veg ? 'Yes' : 'No'
-    }));
+  const handleImportMenu = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file || !user?.restaurantId) return
+    try {
+      const buf = await file.arrayBuffer()
+      const wb = XLSX.read(buf)
+      const ws = wb.Sheets[wb.SheetNames[0]]
+      const rows = XLSX.utils.sheet_to_json<Record<string, any>>(ws)
+      const payload = rows.map((r) => ({
+        name: r.Dish || r.Name || r.name,
+        categoryName: r.Category || r.category || 'General',
+        price: Number(r.Price ?? r.price ?? 0),
+      }))
+      await apiClient.patch('/menu/bulk', payload, {
+        params: { restaurantId: user.restaurantId },
+      })
+      toast.success(`Imported ${payload.length} menu items`)
+      loadData()
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Bulk menu import failed')
+    } finally {
+      e.target.value = ''
+    }
+  }
 
-    const ws = XLSX.utils.json_to_sheet(worksheetData);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Menu");
-    XLSX.writeFile(wb, "Menu_Export.xlsx");
-  };
-
-  const handleImportMenu = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const wsname = wb.SheetNames[0];
-        const ws = wb.Sheets[wsname];
-        const data = XLSX.utils.sheet_to_json<any>(ws);
-
-        // Real processing: send bulk patch request
-        const updates = data.map(row => ({
-           id: row['ID (Do Not Edit)'],
-           data: {
-             price: parseFloat(row['Price (₹)'])
-           }
-        })).filter(u => u.id); // Only update items with an ID
-        
-        if (updates.length > 0) {
-            await apiClient.patch(`/menu/bulk?restaurantId=${user?.restaurantId}`, updates);
-            alert(`Successfully updated ${updates.length} menu items from Excel.`);
-        }
-        
-        fetchMenu();
-      } catch (err) {
-         console.error(err);
-         alert('Failed to import menu Excel file.');
-      }
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    };
-    reader.readAsBinaryString(file);
-  };
+  const modalCost = bomRows.reduce((s, r) => {
+    const inv = r.inventoryItem || invById.get(r.inventoryItemId)
+    return s + Number(inv?.costPerUnit || 0) * Number(r.quantityRequired || 0)
+  }, 0)
+  const modalPrice = Number(editingDish?.price || 0)
+  const modalProfit = Math.max(0, modalPrice - modalCost)
+  const modalMargin = modalPrice > 0 ? Math.round((modalProfit / modalPrice) * 100) : 0
 
   return (
-    <div className="flex h-full bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-white p-8 overflow-hidden gap-8 transition-colors duration-300">
-      
-      {/* Left: Menu Item Selector */}
-      <div className="w-1/3 flex flex-col bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden shadow-xl transition-colors duration-300">
-        <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-950/50">
-          <h2 className="text-lg font-bold">Menu Items</h2>
-          <p className="text-zinc-500 text-sm">Select an item to configure its recipe</p>
+    <div className="pm">
+      <div className="ptb">
+        <div className="chs" style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <div className="chp">
+            <HexBadge color="#5a9a14" />
+            <span>Total Recipes</span>
+            <b>{menuItems.length}</b>
+          </div>
+          <div className="chp">
+            <HexBadge color="#2f8fd0" />
+            <span>Avg Margin</span>
+            <b>{avgMargin}%</b>
+          </div>
+          <div className="chp">
+            <HexBadge color="#f06a1d" />
+            <span>No Ingredients</span>
+            <b>{missingBomCount}</b>
+          </div>
         </div>
-        
-        <div className="flex-1 overflow-y-auto p-4 space-y-2">
-          {menuItems.map(item => (
+
+        <div className="srch">
+          <PosIcon name="search" size={16} />
+          <input
+            type="text"
+            placeholder="Search recipes..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+
+        <button type="button" className="btn o" onClick={handleExportMenu}>
+          <PosIcon name="download" size={16} />
+          <span>Export Menu</span>
+        </button>
+
+        <button
+          type="button"
+          className="btn o"
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <PosIcon name="upload" size={16} />
+          <span>Import Menu</span>
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".xlsx,.xls,.csv"
+          style={{ display: 'none' }}
+          onChange={handleImportMenu}
+        />
+
+        <button type="button" className="btn" onClick={() => setNewDishOpen(true)}>
+          + New Recipe
+        </button>
+      </div>
+
+      <div className="pbody">
+        <div className="vn" aria-label="Recipe Categories">
+          <button
+            type="button"
+            className={activeCat === 'ALL' ? 'on' : ''}
+            onClick={() => setActiveCat('ALL')}
+          >
+            <PosIcon name="all" size={20} />
+            <span>All</span>
+          </button>
+          {categories.map((c) => (
             <button
-              key={item.id}
-              onClick={() => setSelectedMenuId(item.id)}
-              className={`w-full text-left px-4 py-3 rounded-xl font-medium transition-all ${
-                selectedMenuId === item.id
-                  ? 'bg-accent text-white shadow-md'
-                  : 'bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:border-zinc-300 dark:hover:border-zinc-700'
-              }`}
+              key={c}
+              type="button"
+              className={activeCat === c ? 'on' : ''}
+              onClick={() => setActiveCat(c)}
             >
-              {item.name}
+              <PosIcon name="recipes" size={18} />
+              <span>{c}</span>
             </button>
           ))}
         </div>
-        <div className="p-4 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-950/50 flex flex-col gap-2">
-           <button 
-                onClick={handleExportMenu}
-                className="w-full text-xs px-3 py-2 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 font-semibold rounded hover:bg-emerald-100 transition-colors border border-emerald-200 dark:border-emerald-500/20"
-            >
-                Export Menu (Excel)
-            </button>
-            <button 
-                onClick={() => fileInputRef.current?.click()}
-                className="w-full text-xs px-3 py-2 bg-zinc-200 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-300 font-semibold rounded hover:bg-zinc-300 dark:hover:bg-zinc-700 transition-colors border border-zinc-300 dark:border-zinc-700"
-            >
-                Import Menu (Excel)
-            </button>
-            <input type="file" accept=".xlsx, .xls" ref={fileInputRef} className="hidden" onChange={handleImportMenu} />
+
+        <div className="oc">
+          {loading ? (
+            <div className="empty">Loading recipes...</div>
+          ) : grouped.length === 0 ? (
+            <div className="empty">No dishes match your filter.</div>
+          ) : (
+            grouped.map(([cat, list]) => (
+              <div key={cat}>
+                <div className="sec">
+                  <h3>{cat}</h3>
+                  <small>{list.length} dishes</small>
+                </div>
+                <div className="rg">
+                  {list.map((d) => (
+                    <div
+                      key={d.dish.id}
+                      className={`rcd ${editingDish?.id === d.dish.id ? 'sel' : ''}`}
+                      tabIndex={0}
+                      onClick={() => openEditor(d.dish)}
+                    >
+                      <div className="top">
+                        <div className="em">🍲</div>
+                        <div>
+                          <b>{d.dish.name}</b>
+                          <div className="pr">₹{d.price}</div>
+                        </div>
+                        <span
+                          className={
+                            d.ingredients.length === 0
+                              ? 'pl o'
+                              : d.marginPct >= 60
+                              ? 'pl'
+                              : d.marginPct >= 35
+                              ? 'pl b'
+                              : 'pl r'
+                          }
+                        >
+                          {d.ingredients.length === 0 ? 'No BOM' : `${d.marginPct}%`}
+                        </span>
+                      </div>
+
+                      <div className="cp">
+                        <span>
+                          Cost: <b>₹{Math.round(d.cost)}</b>
+                        </span>
+                        <span>
+                          Profit: <b>₹{Math.round(d.profit)}</b>
+                        </span>
+                      </div>
+
+                      <div className="prog">
+                        <i style={{ width: `${Math.min(100, Math.max(4, d.marginPct))}%` }} />
+                      </div>
+
+                      <div className="cp">
+                        <small style={{ color: d.hasMissingStock ? 'var(--rd)' : 'var(--mu)' }}>
+                          {d.ingredients.length} ingredients
+                        </small>
+                        <PosIcon name="pencil" size={14} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </div>
 
-      {/* Right: Recipe Builder */}
-      <div className="w-2/3 flex flex-col bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden shadow-xl relative z-10 transition-colors duration-300">
-        <div className="p-6 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between bg-white dark:bg-zinc-900">
-          <div>
-            <h2 className="text-2xl font-bold text-accent">{activeMenuItem?.name} Recipe</h2>
-            <p className="text-zinc-500 dark:text-zinc-400 text-sm mt-1">These ingredients will automatically deduct from inventory when ordered.</p>
-          </div>
-          <button 
-            onClick={handleSaveRecipe}
-            className="bg-accent hover:bg-accent active:bg-accent-dark text-white font-medium px-6 py-2.5 rounded-lg shadow-lg flex items-center gap-2 transition-colors"
-          >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" />
-            </svg>
-            Save Recipe
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-6 flex flex-col gap-8">
-          
-          {loading ? (
-            <div className="flex-1 flex items-center justify-center text-zinc-500 italic">
-               Loading Recipe Data...
+      {/* BOM Editor Modal */}
+      {editingDish && (
+        <div className="mb2" onClick={() => setEditingDish(null)}>
+          <div className="md wide" onClick={(e) => e.stopPropagation()}>
+            <div className="mh">
+              <div>
+                <h3 style={{ margin: 0 }}>Recipe BOM · {editingDish.name}</h3>
+                <small style={{ color: 'var(--mu)' }}>
+                  Map ingredients to track real-time plate cost &amp; margins
+                </small>
+              </div>
+              <button type="button" className="mx" onClick={() => setEditingDish(null)}>
+                <PosIcon name="x" size={18} />
+              </button>
             </div>
-          ) : (
-            <>
-              {/* Ingredients Section */}
-              <section>
-                <div className="flex items-center justify-between mb-4">
-                  <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-200">Ingredients (BOM)</h3>
-                  <select 
-                    onChange={(e) => {
-                      handleAddIngredient(e.target.value)
-                      e.target.value = "" // reset
-                    }}
-                    className="bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-accent text-zinc-900 dark:text-white transition-colors duration-300"
-                  >
-                    <option value="">+ Add Ingredient...</option>
-                    {inventoryItems.map(inv => (
-                      <option key={inv.id} value={inv.id}>{inv.name}</option>
-                    ))}
-                  </select>
-                </div>
 
-                <div className="bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden transition-colors duration-300">
-                  <table className="w-full text-left">
-                    <thead className="bg-zinc-100 dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 text-xs uppercase tracking-wider text-zinc-500">
-                      <tr>
-                        <th className="px-6 py-4 font-medium">Inventory Item</th>
-                        <th className="px-6 py-4 font-medium">Quantity Deducted</th>
-                        <th className="px-6 py-4 font-medium w-16"></th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                      {ingredients.length === 0 ? (
-                        <tr>
-                          <td colSpan={3} className="px-6 py-8 text-center text-zinc-500">No ingredients added yet.</td>
-                        </tr>
-                      ) : (
-                        ingredients.map(ing => (
-                          <tr key={ing.inventoryItemId} className="hover:bg-zinc-100 dark:hover:bg-zinc-900/50 transition-colors">
-                            <td className="px-6 py-4 font-medium text-zinc-900 dark:text-white">
-                              {ing.name}
-                            </td>
-                            <td className="px-6 py-4">
-                              <div className="flex items-center gap-2">
-                                <input 
-                                  type="number" 
-                                  step="0.001"
-                                  value={ing.quantity}
-                                  onChange={(e) => handleUpdateIngredient(ing.inventoryItemId, parseFloat(e.target.value))}
-                                  className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-md px-3 py-1.5 w-24 text-zinc-900 dark:text-white outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors duration-300" 
-                                />
-                                <span className="text-zinc-500 text-sm font-medium">{ing.unit}</span>
-                              </div>
-                            </td>
-                            <td className="px-6 py-4 text-right">
-                              <button 
-                                onClick={() => handleRemoveIngredient(ing.inventoryItemId)}
-                                className="text-zinc-500 hover:text-red-500 dark:hover:text-red-400 p-2 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors"
-                              >
-                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                                </svg>
-                              </button>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
+            <div className="mbd">
+              <div className="rsum" style={{ marginBottom: 16 }}>
+                <div>
+                  <small>Selling Price</small>
+                  <b>₹{modalPrice}</b>
                 </div>
-              </section>
+                <div>
+                  <small>BOM Cost</small>
+                  <b>₹{modalCost.toFixed(2)}</b>
+                </div>
+                <div>
+                  <small>Gross Profit</small>
+                  <b style={{ color: 'var(--pr)' }}>₹{modalProfit.toFixed(2)}</b>
+                </div>
+                <div>
+                  <small>Margin</small>
+                  <b>{modalMargin}%</b>
+                </div>
+              </div>
 
-              {/* Instructions Section */}
-              <section>
-                <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-200 mb-4">Preparation Instructions (Optional)</h3>
+              {bomRows.length === 0 ? (
+                <div className="empty" style={{ marginBottom: 12 }}>
+                  No ingredients mapped yet. Add ingredients below.
+                </div>
+              ) : (
+                bomRows.map((row, idx) => {
+                  const inv = row.inventoryItem || invById.get(row.inventoryItemId)
+                  const lineCost = Number(inv?.costPerUnit || 0) * Number(row.quantityRequired || 0)
+                  return (
+                    <div key={row.inventoryItemId + idx} className="bomr">
+                      <div className="bn">
+                        <b>{inv?.name || 'Ingredient'}</b>
+                        <small style={{ color: 'var(--mu)' }}>
+                          ₹{inv?.costPerUnit || 0} / {inv?.unit || 'unit'}
+                        </small>
+                      </div>
+                      <div className="bqt">
+                        <input
+                          type="number"
+                          step="any"
+                          className="qi"
+                          value={row.quantityRequired}
+                          onChange={(e) => {
+                            const v = Number(e.target.value || 0)
+                            setBomRows((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, quantityRequired: v } : r))
+                            )
+                          }}
+                        />
+                        <span>{inv?.unit || ''}</span>
+                      </div>
+                      <div className="bc">₹{lineCost.toFixed(1)}</div>
+                      <button
+                        type="button"
+                        className="ib2"
+                        style={{ color: 'var(--rd)' }}
+                        onClick={() =>
+                          setBomRows((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                      >
+                        <PosIcon name="trash" size={15} />
+                      </button>
+                    </div>
+                  )
+                })
+              )}
+
+              <div className="addr">
+                <select value={addInvId} onChange={(e) => setAddInvId(e.target.value)}>
+                  {inventoryItems.map((i) => (
+                    <option key={i.id} value={i.id}>
+                      {i.name} ({i.unit}) · ₹{i.costPerUnit}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  step="any"
+                  className="qi"
+                  value={addInvQty}
+                  onChange={(e) => setAddInvQty(e.target.value)}
+                />
+                <button type="button" className="btn o" onClick={handleAddBomIngredient}>
+                  + Add
+                </button>
+              </div>
+
+              <div className="fl" style={{ marginTop: 14 }}>
+                <label>Chef Prep Instructions</label>
                 <textarea
-                  className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-4 text-zinc-900 dark:text-white placeholder:text-zinc-400 dark:placeholder:text-zinc-600 outline-none focus:border-accent focus:ring-1 focus:ring-accent resize-none h-32 transition-colors duration-300"
-                  placeholder="e.g. Heat oil in pan. Add ingredients..."
+                  className="ta3"
+                  placeholder="Optional plating or cooking instructions..."
                   value={instructions}
                   onChange={(e) => setInstructions(e.target.value)}
                 />
-              </section>
-            </>
-          )}
+              </div>
+            </div>
 
+            <div className="mf">
+              <button type="button" className="btn o" onClick={() => setEditingDish(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={savingBom}
+                onClick={handleSaveBom}
+              >
+                {savingBom ? 'Saving...' : 'Save recipe'}
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* New Dish Modal */}
+      {newDishOpen && (
+        <div className="mb2" onClick={() => setNewDishOpen(false)}>
+          <div className="md" onClick={(e) => e.stopPropagation()}>
+            <div className="mh">
+              <h3 style={{ margin: 0 }}>New Recipe / Menu Item</h3>
+              <button type="button" className="mx" onClick={() => setNewDishOpen(false)}>
+                <PosIcon name="x" size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleCreateDish}>
+              <div className="mbd fl">
+                <label style={{ marginTop: 0 }}>Dish Name</label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  placeholder="e.g. Paneer Butter Masala"
+                  value={newDishName}
+                  onChange={(e) => setNewDishName(e.target.value)}
+                />
+                <label>Category</label>
+                <input
+                  type="text"
+                  value={newDishCat}
+                  onChange={(e) => setNewDishCat(e.target.value)}
+                />
+                <label>Selling Price (₹)</label>
+                <input
+                  type="number"
+                  step="any"
+                  required
+                  value={newDishPrice}
+                  onChange={(e) => setNewDishPrice(e.target.value)}
+                />
+              </div>
+              <div className="mf">
+                <button type="button" className="btn o" onClick={() => setNewDishOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn">
+                  Create &amp; Map Ingredients
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
-

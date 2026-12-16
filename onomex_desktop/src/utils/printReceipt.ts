@@ -6,6 +6,8 @@ export interface ReceiptPrintOptions {
   restaurantPhone?: string
   currencySymbol?: string
   paperWidth?: '80mm' | '58mm'
+  includeBarcode?: boolean
+  barcodeFormat?: 'short' | 'full'
 }
 
 export const printReceipt = async (
@@ -23,7 +25,7 @@ export const printReceipt = async (
   const restaurantName = options?.restaurantName || order.restaurant?.name || 'RESTAURANT RECEIPT'
   const restaurantAddress = options?.restaurantAddress || order.restaurant?.address || ''
   const restaurantPhone = options?.restaurantPhone || order.restaurant?.contactNumber || ''
-  const currency = options?.currencySymbol || '₹'
+  const currency = options?.currencySymbol || 'Rs. '
   const width = options?.paperWidth || '80mm'
 
   const printData: any[] = [
@@ -31,7 +33,7 @@ export const printReceipt = async (
     {
       type: 'text',
       value: restaurantName.toUpperCase(),
-      style: { fontWeight: '800', textAlign: 'center', fontSize: '20px', fontFamily: 'monospace', letterSpacing: '1px' }
+      style: { fontWeight: '800', textAlign: 'center', fontSize: '18px', fontFamily: 'monospace' }
     }
   ]
 
@@ -39,7 +41,7 @@ export const printReceipt = async (
     printData.push({
       type: 'text',
       value: restaurantAddress,
-      style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace', color: '#333' }
+      style: { textAlign: 'center', fontSize: '11px', fontFamily: 'monospace', color: '#000' }
     })
   }
 
@@ -47,35 +49,35 @@ export const printReceipt = async (
     printData.push({
       type: 'text',
       value: `Tel: ${restaurantPhone}`,
-      style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace', color: '#333' }
+      style: { textAlign: 'center', fontSize: '11px', fontFamily: 'monospace', color: '#000' }
     })
   }
 
   printData.push(
     {
       type: 'text',
-      value: '========================================',
-      style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace', margin: '4px 0' }
-    },
-    {
-      type: 'text',
-      value: 'TAX INVOICE / CASH RECEIPT',
-      style: { textAlign: 'center', fontWeight: '700', fontSize: '13px', fontFamily: 'monospace' }
-    },
-    {
-      type: 'text',
-      value: '----------------------------------------',
-      style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace', margin: '2px 0' }
-    },
-    // Order Meta Info
-    {
-      type: 'text',
-      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:12px;"><span>Order: #${order.id.slice(-8).toUpperCase()}</span><span>${new Date(order.createdAt).toLocaleDateString()}</span></div>`,
+      value: '<div style="border-top:2px solid #000; margin:4px 0; width:100%;"></div>',
       style: { width: '100%' }
     },
     {
       type: 'text',
-      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:12px;"><span>Time: ${new Date(order.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><span>Type: ${order.orderType === 'Takeaway' ? 'TAKEAWAY' : (order.table?.table_number ? `TABLE ${order.table.table_number}` : 'COUNTER')}</span></div>`,
+      value: 'TAX INVOICE / CASH RECEIPT',
+      style: { textAlign: 'center', fontWeight: '700', fontSize: '12px', fontFamily: 'monospace' }
+    },
+    {
+      type: 'text',
+      value: '<div style="border-top:1px dashed #000; margin:3px 0; width:100%;"></div>',
+      style: { width: '100%' }
+    },
+    // Order Meta Info
+    {
+      type: 'text',
+      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:11px;"><span>Order: #${order.id.slice(-8).toUpperCase()}</span><span>${new Date(order.createdAt).toLocaleDateString()}</span></div>`,
+      style: { width: '100%' }
+    },
+    {
+      type: 'text',
+      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:11px;"><span>Time: ${new Date(order.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><span>Type: ${order.orderType === 'Takeaway' ? 'TAKEAWAY' : (order.table?.table_number ? `TABLE ${order.table.table_number}` : 'COUNTER')}</span></div>`,
       style: { width: '100%' }
     }
   )
@@ -83,7 +85,7 @@ export const printReceipt = async (
   if (order.customer?.name || order.customer?.phone) {
     printData.push({
       type: 'text',
-      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:12px;"><span>Customer: ${order.customer.name || 'Guest'}</span><span>${order.customer.phone || ''}</span></div>`,
+      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:11px;"><span>Customer: ${order.customer.name || 'Guest'}</span><span>${order.customer.phone || ''}</span></div>`,
       style: { width: '100%' }
     })
   }
@@ -91,17 +93,17 @@ export const printReceipt = async (
   printData.push(
     {
       type: 'text',
-      value: '----------------------------------------',
-      style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace', margin: '3px 0' }
+      value: '<div style="border-top:1px dashed #000; margin:3px 0; width:100%;"></div>',
+      style: { width: '100%' }
     },
     // Column Headers
     {
       type: 'text',
-      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:12px; font-weight:bold; border-bottom:1px solid #000; padding-bottom:3px;">
-        <span style="flex:2; text-align:left;">ITEM</span>
-        <span style="flex:1; text-align:center;">QTY</span>
-        <span style="flex:1; text-align:right;">RATE</span>
-        <span style="flex:1; text-align:right;">AMOUNT</span>
+      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:11px; font-weight:bold; border-bottom:1px solid #000; padding-bottom:2px;">
+        <span style="flex:2.4; text-align:left;">ITEM</span>
+        <span style="flex:0.6; text-align:center;">QTY</span>
+        <span style="flex:1.0; text-align:right; padding-right:4px;">RATE</span>
+        <span style="flex:1.1; text-align:right;">AMOUNT</span>
       </div>`,
       style: { width: '100%' }
     }
@@ -112,11 +114,11 @@ export const printReceipt = async (
     const itemTotal = (item.quantity * item.unitPrice).toFixed(2)
     printData.push({
       type: 'text',
-      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:12px; padding:3px 0;">
-        <span style="flex:2; text-align:left; word-break:break-word;">${item.name}</span>
-        <span style="flex:1; text-align:center;">${item.quantity}</span>
-        <span style="flex:1; text-align:right;">${item.unitPrice.toFixed(2)}</span>
-        <span style="flex:1; text-align:right;">${itemTotal}</span>
+      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:11px; padding:2px 0;">
+        <span style="flex:2.4; text-align:left; word-break:break-word;">${item.name}</span>
+        <span style="flex:0.6; text-align:center;">${item.quantity}</span>
+        <span style="flex:1.0; text-align:right; padding-right:4px;">${item.unitPrice.toFixed(2)}</span>
+        <span style="flex:1.1; text-align:right;">${itemTotal}</span>
       </div>`,
       style: { width: '100%' }
     })
@@ -126,12 +128,12 @@ export const printReceipt = async (
   printData.push(
     {
       type: 'text',
-      value: '----------------------------------------',
-      style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace', margin: '3px 0' }
+      value: '<div style="border-top:1px dashed #000; margin:3px 0; width:100%;"></div>',
+      style: { width: '100%' }
     },
     {
       type: 'text',
-      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:12px; padding:2px 0;"><span>Subtotal:</span><span>${currency}${order.subtotal.toFixed(2)}</span></div>`,
+      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:11px; padding:2px 0;"><span>Subtotal:</span><span>${currency}${order.subtotal.toFixed(2)}</span></div>`,
       style: { width: '100%' }
     }
   )
@@ -139,7 +141,7 @@ export const printReceipt = async (
   if (order.tax && order.tax > 0) {
     printData.push({
       type: 'text',
-      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:12px; padding:2px 0;"><span>Taxes / GST:</span><span>${currency}${order.tax.toFixed(2)}</span></div>`,
+      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:11px; padding:2px 0;"><span>Taxes / GST:</span><span>${currency}${order.tax.toFixed(2)}</span></div>`,
       style: { width: '100%' }
     })
   }
@@ -147,19 +149,19 @@ export const printReceipt = async (
   printData.push(
     {
       type: 'text',
-      value: '========================================',
-      style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace', margin: '3px 0' }
+      value: '<div style="border-top:2px solid #000; margin:4px 0; width:100%;"></div>',
+      style: { width: '100%' }
     },
     // Grand Total (Big & Bold)
     {
       type: 'text',
-      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:16px; font-weight:800; padding:4px 0;"><span>GRAND TOTAL:</span><span>${currency}${order.total.toFixed(2)}</span></div>`,
+      value: `<div style="display:flex; justify-content:space-between; font-family:monospace; font-size:14px; font-weight:800; padding:3px 0;"><span>GRAND TOTAL:</span><span>${currency}${order.total.toFixed(2)}</span></div>`,
       style: { width: '100%' }
     },
     {
       type: 'text',
-      value: '========================================',
-      style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace', margin: '3px 0' }
+      value: '<div style="border-top:2px solid #000; margin:4px 0; width:100%;"></div>',
+      style: { width: '100%' }
     }
   )
 
@@ -180,12 +182,51 @@ export const printReceipt = async (
     })
   }
 
+  // Barcode Section for Barcode Scanner Detection
+  const isBarcodeEnabled = options?.includeBarcode !== undefined 
+    ? options.includeBarcode 
+    : localStorage.getItem('onomex_print_barcode') !== 'false'
+
+  if (isBarcodeEnabled && order.id) {
+    const barcodeFormat = options?.barcodeFormat || (localStorage.getItem('onomex_barcode_format') as any) || 'short'
+    const barcodeValue = barcodeFormat === 'full' 
+      ? order.id 
+      : (order.id.length > 8 ? order.id.slice(-8).toUpperCase() : order.id.toUpperCase())
+
+    printData.push(
+      {
+        type: 'text',
+        value: '<div style="border-top:1px dashed #000; margin:4px 0 2px 0; width:100%;"></div>',
+        style: { width: '100%' }
+      },
+      {
+        type: 'barCode',
+        value: barcodeValue,
+        height: 40,
+        width: 1,
+        displayValue: true,
+        fontsize: 11,
+        style: {
+          display: 'block',
+          width: '100%',
+          textAlign: 'center',
+          margin: '4px auto 2px auto'
+        }
+      },
+      {
+        type: 'text',
+        value: '<div style="text-align:center; font-size:10px; font-family:monospace; color:#000; letter-spacing:1px; margin-top:2px;">SCAN BARCODE TO DETECT ORDER</div>',
+        style: { width: '100%' }
+      }
+    )
+  }
+
   // Footer & Feed
   printData.push(
     {
       type: 'text',
-      value: '----------------------------------------',
-      style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace', margin: '6px 0' }
+      value: '<div style="border-top:1px dashed #000; margin:6px 0; width:100%;"></div>',
+      style: { width: '100%' }
     },
     {
       type: 'text',
@@ -195,7 +236,7 @@ export const printReceipt = async (
     {
       type: 'text',
       value: 'Please visit us again!',
-      style: { textAlign: 'center', fontSize: '11px', fontFamily: 'monospace', color: '#555' }
+      style: { textAlign: 'center', fontSize: '11px', fontFamily: 'monospace', color: '#000' }
     },
     // Feed space before cutter
     {
@@ -213,9 +254,13 @@ export const printReceipt = async (
 }
 
 // Function to print a test receipt to verify printer connection and alignment
-export const printTestReceipt = async (printerName: string, paperWidth: '80mm' | '58mm' = '80mm') => {
+export const printTestReceipt = async (
+  printerName: string, 
+  paperWidth: '80mm' | '58mm' = '80mm',
+  includeBarcode: boolean = true
+) => {
   const mockOrder: Order = {
-    id: 'test' + Math.floor(100000 + Math.random() * 900000),
+    id: 'ORD' + Math.floor(10000 + Math.random() * 90000),
     orderType: 'DineIn',
     table: { id: 't1', table_number: '1' },
     items: [
@@ -239,6 +284,7 @@ export const printTestReceipt = async (printerName: string, paperWidth: '80mm' |
     restaurantName: 'TEST PRINT RECEIPT',
     restaurantAddress: '123 Food Street, Downtown',
     restaurantPhone: '+91 98765 43210',
-    paperWidth
+    paperWidth,
+    includeBarcode
   })
 }

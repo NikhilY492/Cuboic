@@ -1,722 +1,843 @@
-import { useState, useEffect, useCallback } from 'react'
-import { apiClient } from '../api/apiClient'
-import { useAuth } from '../contexts/AuthContext'
-import socket from '../api/socket'
-import { UtensilsCrossed, Clock, CheckCircle, XCircle, ChevronRight, RefreshCw, WifiOff, FileText, Printer } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
+import { io } from 'socket.io-client'
+import { apiClient, SOCKET_BASE } from '../api/apiClient'
+import { useAuth } from '../contexts/AuthContext'
 import { useMutationQueue } from '../hooks/useMutationQueue'
-import { printKOT, type Order } from '../utils/printKOT'
+import { useBarcodeScanner } from '../hooks/useBarcodeScanner'
+import { detectOrderFromBarcode } from '../utils/orderDetector'
+import { playScanBeep } from '../utils/scanFeedback'
+import { printKOT, type Order as PrintableOrder } from '../utils/printKOT'
 import { printReceipt } from '../utils/printReceipt'
+import { PosIcon } from '../components/PosIcons'
 
-// ── Types ──────────────────────────────────────────────────────────────────
-interface Table {
+interface RawOrderItem {
+  id?: string
+  name?: string
+  quantity: number
+  unitPrice?: number
+  price?: number
+  menuItem?: { name?: string; price?: number }
+}
+
+interface RawOrder {
   id: string
-  table_number: string
-  is_active: boolean
+  tableId?: string
+  table?: { id: string; table_number?: string; tableNumber?: string | number } | null
+  customer?: { name: string; phone: string } | null
+  orderType: string
+  items?: RawOrderItem[]
+  notes?: string
+  subtotal?: number
+  tax?: number
+  total?: number
+  totalAmount?: number
+  status: string
+  version?: number
+  payment?: { status: string; method: string } | null
+  paymentStatus?: string
+  paymentMethod?: string
+  createdAt: string
 }
 
-
-const ACTIVE_STATUSES = ['Pending', 'Confirmed', 'Preparing', 'Ready', 'Assigned']
-
-const STATUS_COLOR: Record<string, string> = {
-  Pending:   'text-amber-400 bg-amber-400/10 border-amber-400/20',
-  Confirmed: 'text-sky-400  bg-sky-400/10  border-sky-400/20',
-  Preparing: 'text-purple-400 bg-purple-400/10 border-purple-400/20',
-  Ready:     'text-green-400 bg-green-400/10 border-green-400/20',
-  Assigned:  'text-sky-400  bg-sky-400/10  border-sky-400/20',
-  Delivered: 'text-zinc-400 bg-zinc-800 border-zinc-700',
-  Cancelled: 'text-red-400  bg-red-400/10  border-red-400/20',
+interface TableItem {
+  id: string
+  tableNumber?: number | string
+  table_number?: string
+  capacity?: number
+  status?: string
 }
+
+type ViewTab = 'floor' | 'all'
+type FloorFilter = 'all' | 'free' | 'occupied' | 'pending' | 'ready'
 
 const NEXT_STATUS: Record<string, string> = {
-  Pending:   'Confirmed',
-  Confirmed: 'Preparing',
+  Pending: 'Preparing',
   Preparing: 'Ready',
-  Ready:     'Delivered',
+  Ready: 'Served',
+  Served: 'Completed',
 }
 
-// ── Helpers ────────────────────────────────────────────────────────────────
-function timeAgo(dateStr: string) {
-  const diff = Math.floor((Date.now() - new Date(dateStr).getTime()) / 60000)
-  if (diff < 1) return 'Just now'
-  if (diff < 60) return `${diff}m ago`
-  return `${Math.floor(diff / 60)}h ${diff % 60}m ago`
+function toPrintable(order: RawOrder): PrintableOrder {
+  const items = (order.items || []).map((i) => ({
+    name: i.name || i.menuItem?.name || 'Item',
+    quantity: Number(i.quantity || 1),
+    unitPrice: Number(i.unitPrice ?? i.price ?? i.menuItem?.price ?? 0),
+  }))
+  const total = Number(order.total ?? order.totalAmount ?? 0)
+  return {
+    id: order.id,
+    tableId: order.tableId,
+    table: order.table
+      ? {
+          id: order.table.id,
+          table_number: String(order.table.table_number ?? order.table.tableNumber ?? ''),
+        }
+      : null,
+    customer: order.customer || null,
+    orderType: order.orderType || 'DineIn',
+    items,
+    notes: order.notes,
+    subtotal: Number(order.subtotal ?? total),
+    tax: Number(order.tax ?? 0),
+    total,
+    status: order.status,
+    payment: order.payment || {
+      status: order.paymentStatus || 'Pending',
+      method: order.paymentMethod || 'Cash',
+    },
+    createdAt: order.createdAt,
+  }
 }
 
-// ── Components ────────────────────────────────────────────────────────────
-function AllOrdersList({ orders, searchQuery, onPrintKOT, onPrintReceipt, onSelectOrder }: any) {
-  const filtered = orders.filter((o: any) => {
-    if (!searchQuery) return true
-    const q = searchQuery.toLowerCase()
-    return o.id.toLowerCase().includes(q) || 
-           o.customer?.name.toLowerCase().includes(q) || 
-           o.customer?.phone.toLowerCase().includes(q)
-  })
-
-  const sorted = [...filtered].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-
-  return (
-    <div className="flex-1 overflow-y-auto p-6 bg-white dark:bg-zinc-950">
-      <table className="w-full text-left border-collapse">
-        <thead>
-          <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 text-sm">
-            <th className="pb-3 font-medium">Order ID</th>
-            <th className="pb-3 font-medium">Type / Table</th>
-            <th className="pb-3 font-medium">Date & Time</th>
-            <th className="pb-3 font-medium">Status</th>
-            <th className="pb-3 font-medium">Total</th>
-            <th className="pb-3 font-medium text-right">Actions</th>
-          </tr>
-        </thead>
-        <tbody className="text-sm">
-          {sorted.map((order: any) => (
-            <tr key={order.id} className="border-b border-zinc-100 dark:border-zinc-800/50 hover:bg-zinc-50 dark:hover:bg-zinc-800/20 transition-colors">
-              <td className="py-3 font-mono">#{order.id.slice(-8).toUpperCase()}</td>
-              <td className="py-3">{order.orderType === 'Takeaway' ? 'Takeaway' : `Table ${order.table?.table_number || '?'}`}</td>
-              <td className="py-3 text-zinc-500">{new Date(order.createdAt).toLocaleString()}</td>
-              <td className="py-3">
-                <span className={`px-2.5 py-1 rounded-full text-xs font-medium border ${STATUS_COLOR[order.status] || 'text-zinc-500 bg-zinc-100 dark:bg-zinc-800 border-zinc-200'}`}>
-                  {order.status}
-                </span>
-              </td>
-              <td className="py-3 font-medium">₹{order.total.toFixed(2)}</td>
-              <td className="py-3 text-right">
-                <button onClick={() => onPrintReceipt(order)} className="text-accent hover:underline mr-3 text-xs font-bold">Print Bill</button>
-                <button onClick={() => onPrintKOT(order)} className="text-zinc-500 hover:underline mr-4 text-xs font-medium">Print KOT</button>
-                <button onClick={() => onSelectOrder(order)} className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white text-xs font-medium">Inspect</button>
-              </td>
-            </tr>
-          ))}
-          {sorted.length === 0 && (
-            <tr>
-              <td colSpan={6} className="py-8 text-center text-zinc-500">No orders found.</td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </div>
-  )
+function pillClass(status: string): string {
+  if (status === 'Ready' || status === 'Completed' || status === 'Served') return 'pl'
+  if (status === 'Pending') return 'pl o'
+  if (status === 'Cancelled') return 'pl r'
+  return 'pl b'
 }
 
-// ── Main Component ─────────────────────────────────────────────────────────
 export default function OrdersPage() {
   const { user } = useAuth()
-  const [tables, setTables]           = useState<Table[]>([])
-  const [orders, setOrders]           = useState<Order[]>([])
-  const [selectedTable, setSelectedTable] = useState<Table | null>(null)
-  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null)
-  const [filter, setFilter]           = useState<'all' | 'free' | 'occupied'>('all')
-  const [searchQuery, setSearchQuery]    = useState('')
-  const [loading, setLoading]         = useState(true)
-  const [actionLoading, setActionLoading] = useState(false)
-  const [lastRefresh, setLastRefresh] = useState(new Date())
+  const navigate = useNavigate()
+
+  const [orders, setOrders] = useState<RawOrder[]>([])
+  const [tables, setTables] = useState<TableItem[]>([])
+  const [loading, setLoading] = useState(true)
+  const [view, setView] = useState<ViewTab>('floor')
+  const [floorFilter, setFloorFilter] = useState<FloorFilter>('all')
+  const [search, setSearch] = useState('')
+  const [sortField, setSortField] = useState<'createdAt' | 'total' | 'status'>('createdAt')
+  const [sortAsc, setSortAsc] = useState(false)
+  const [page, setPage] = useState(1)
+  const pageSize = 10
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [inspectOrder, setInspectOrder] = useState<RawOrder | null>(null)
+  const [scanModalOpen, setScanModalOpen] = useState(false)
+  const [manualCode, setManualCode] = useState('')
+
+  const [autoPrint, setAutoPrint] = useState(() => localStorage.getItem('onomex_auto_print_enabled') !== 'false')
+  const [printers, setPrinters] = useState<string[]>([])
+  const [selectedPrinter, setSelectedPrinter] = useState(
+    () => localStorage.getItem('onomex_receipt_printer') || localStorage.getItem('onomex_kot_printer') || ''
+  )
 
   const loadData = useCallback(async () => {
-    if (!user?.restaurantId) return
+    setLoading(true)
     try {
-      const [tablesRes, ordersRes] = await Promise.all([
-        apiClient.get<Table[]>(`/restaurants/${user.restaurantId}/tables`),
-        apiClient.get<Order[]>('/orders', {
-          params: { restaurantId: user.restaurantId }
-        })
+      const rId = user?.restaurantId
+      const oId = user?.outletId
+      const [ordRes, tblRes] = await Promise.allSettled([
+        apiClient.get('/orders', { params: { restaurantId: rId, outletId: oId } }),
+        rId ? apiClient.get(`/restaurants/${rId}/tables`) : Promise.resolve({ data: [] }),
       ])
-      
-      const filteredTables = tablesRes.data.filter(t => t.is_active !== false);
-      setTables(filteredTables)
-      setOrders(ordersRes.data)
-      setLastRefresh(new Date())
-    } catch (e: any) {
-      console.error('❌ Failed to load orders/tables:', e.response?.data || e.message)
+      if (ordRes.status === 'fulfilled') setOrders(ordRes.value.data || [])
+      if (tblRes.status === 'fulfilled') setTables(tblRes.value.data || [])
+    } catch (err) {
+      console.error('Failed to load orders', err)
+      toast.error('Failed to fetch orders')
     } finally {
       setLoading(false)
     }
-  }, [user?.restaurantId])
+  }, [user?.restaurantId, user?.outletId])
 
   const { enqueue, drain, isOnline, queue } = useMutationQueue(loadData)
 
-  const load = useCallback(async () => {
-      await loadData()
+  useEffect(() => {
+    loadData()
+    if ((window as any).ipcRenderer?.invoke) {
+      (window as any).ipcRenderer
+        .invoke('print:get-printers')
+        .then((list: any[]) => {
+          const names = (list || []).map((p: any) => p.name || String(p)).filter(Boolean)
+          setPrinters(names)
+          if (!selectedPrinter && names.length > 0) setSelectedPrinter(names[0])
+        })
+        .catch(() => {})
+    }
   }, [loadData])
 
-  const [viewMode, setViewMode] = useState<'floor' | 'list'>('floor')
-  const [printers, setPrinters] = useState<{ name: string, isDefault: boolean }[]>([])
-  const [selectedPrinter, setSelectedPrinter] = useState<string>('')
-  const [autoPrint, setAutoPrint] = useState<boolean>(
-    localStorage.getItem('onomex_auto_print_enabled') !== 'false' &&
-    localStorage.getItem('onomex_auto_print_kot') !== 'false'
+  useEffect(() => {
+    const rId = user?.restaurantId
+    if (!rId) return
+    const token = localStorage.getItem('onomex_token') || localStorage.getItem('token')
+    const socket = io(SOCKET_BASE, { auth: { token }, transports: ['websocket', 'polling'] })
+    const upsert = (ord: RawOrder) => {
+      setOrders((prev) => {
+        const exists = prev.some((o) => o.id === ord.id)
+        return exists ? prev.map((o) => (o.id === ord.id ? ord : o)) : [ord, ...prev]
+      })
+    }
+    socket.on(`order:new:${rId}`, upsert)
+    socket.on(`order:updated:${rId}`, upsert)
+    return () => {
+      socket.off(`order:new:${rId}`, upsert)
+      socket.off(`order:updated:${rId}`, upsert)
+      socket.disconnect()
+    }
+  }, [user?.restaurantId])
+
+  useEffect(() => {
+    if (isOnline && queue.length > 0) {
+      drain(loadData)
+    }
+  }, [isOnline, queue.length, drain, loadData])
+
+  const handleBarcodeScan = useCallback(
+    async (code: string) => {
+      const printableList = orders.map(toPrintable)
+      const result = await detectOrderFromBarcode(code, printableList, user?.restaurantId)
+      if (result.found && result.order) {
+        playScanBeep(true)
+        const fullMatch = orders.find((o) => o.id === result.order!.id) || (result.order as unknown as RawOrder)
+        setInspectOrder(fullMatch)
+        toast.success(`Matched Order #${fullMatch.id.slice(-8).toUpperCase()}`)
+      } else {
+        playScanBeep(false)
+        toast.error(`No order found for barcode "${code}"`)
+      }
+    },
+    [orders, user?.restaurantId]
   )
 
-  useEffect(() => {
-    if (window.ipcRenderer) {
-      window.ipcRenderer.invoke('print:get-printers').then(printersList => {
-        setPrinters(printersList)
-        const saved = localStorage.getItem('onomex_receipt_printer') || localStorage.getItem('onomex_kot_printer')
-        const posPrinter = printersList.find((p: any) => /pos|kpc|caysn|thermal|receipt/i.test(p.name))
-        const defaultPrinter = printersList.find((p: any) => p.isDefault)
-        if (saved && printersList.some((p: any) => p.name === saved)) {
-          setSelectedPrinter(saved)
-        } else if (posPrinter) {
-          setSelectedPrinter(posPrinter.name)
-          localStorage.setItem('onomex_receipt_printer', posPrinter.name)
-          localStorage.setItem('onomex_kot_printer', posPrinter.name)
-        } else if (defaultPrinter) {
-          setSelectedPrinter(defaultPrinter.name)
-        } else if (printersList.length > 0) {
-          setSelectedPrinter(printersList[0].name)
-        }
-      })
-    }
-  }, [])
-
-
-
-  useEffect(() => { load() }, [load])
-
-  // ── Real-time Socket ────────────────────────────────────────────────────
-  useEffect(() => {
-    if (!user?.restaurantId) return
-    const rId = user.restaurantId
-    const handleOrderNew     = () => load()
-    const handleOrderUpdated = () => load()
-    socket.on(`order:new:${rId}`,     handleOrderNew)
-    socket.on(`order:updated:${rId}`, handleOrderUpdated)
-    return () => {
-      socket.off(`order:new:${rId}`,     handleOrderNew)
-      socket.off(`order:updated:${rId}`, handleOrderUpdated)
-    }
-  }, [user?.restaurantId, load])
-
-  // ── Computed Values ─────────────────────────────────────────────────────
-  // Map table_id → its most recent active order
-  const activeOrderByTableId = new Map<string, Order>()
-  orders.forEach(o => {
-    if (ACTIVE_STATUSES.includes(o.status) && o.tableId) {
-      const existing = activeOrderByTableId.get(o.tableId)
-      if (!existing || new Date(o.createdAt) > new Date(existing.createdAt)) {
-        activeOrderByTableId.set(o.tableId, o)
-      }
-    }
+  useBarcodeScanner({
+    onScan: handleBarcodeScan,
+    enabled: !scanModalOpen,
   })
 
-  const selectedOrder = selectedOrderId
-    ? orders.find(o => o.id === selectedOrderId) ?? null
-    : (selectedTable ? activeOrderByTableId.get(selectedTable.id) ?? null : null)
+  const advanceStatus = async (order: RawOrder, nextStatus?: string) => {
+    const target = nextStatus || NEXT_STATUS[order.status]
+    if (!target) return
 
-  // ── Actions ─────────────────────────────────────────────────────────────
-  const advanceStatus = async (order: Order) => {
-    const next = NEXT_STATUS[order.status]
-    if (!next) return
-    
-    setOrders(prev => prev.map(o => o.id === order.id ? { ...o, status: next } : o))
-    enqueue('UPDATE_STATUS', { orderId: order.id, status: next }, (order as any).version)
-    
-    if (isOnline) drain(loadData)
-  }
+    if (!isOnline) {
+      enqueue('UPDATE_STATUS', { orderId: order.id, status: target }, order.version)
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? { ...o, status: target } : o)))
+      if (inspectOrder?.id === order.id) setInspectOrder({ ...order, status: target })
+      return
+    }
 
-  const cancelOrder = async (order: Order) => {
-    if (!confirm('Cancel this order?')) return
-    
-    setOrders(prev => prev.map(o => o.id === order.id ? { ...o, status: 'Cancelled' } : o))
-    setSelectedTable(null)
-    setSelectedOrderId(null)
-    
-    enqueue('UPDATE_STATUS', { orderId: order.id, status: 'Cancelled' }, (order as any).version)
-    
-    if (isOnline) drain(loadData)
-  }
-
-  const settleTable = async (_tableId: string, orderIds: string[]) => {
-    if (!confirm('Settle all unpaid orders for this table?')) return
-    
-    setOrders(prev => prev.map(o => {
-        if (orderIds.includes(o.id)) {
-            return { ...o, payment: { ...o.payment, status: 'Paid' as any, method: o.payment?.method || '' } }
-        }
-        return o
-    }))
-    
-    enqueue('MARK_PAID_BULK', { orderIds, restaurantId: user?.restaurantId })
-    
-    if (isOnline) drain(loadData)
-  }
-
-  const handlePrintKOT = async (order: Order) => {
     try {
-      setActionLoading(true)
-      const width = (localStorage.getItem('onomex_paper_width') || '80mm') as any
-      await printKOT(order, selectedPrinter, { paperWidth: width })
-      toast.success('Ticket sent to printer!')
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to print')
-    } finally {
-      setActionLoading(false)
+      await apiClient.patch(`/orders/${order.id}/status`, { status: target, version: order.version })
+      toast.success(`Order moved to ${target}`)
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? { ...o, status: target } : o)))
+      if (inspectOrder?.id === order.id) setInspectOrder({ ...order, status: target })
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Status update failed')
     }
   }
 
-  const handlePrintReceipt = async (order: Order) => {
+  const settleTable = async (order: RawOrder) => {
+    if (!user?.restaurantId) return
     try {
-      setActionLoading(true)
-      const width = (localStorage.getItem('onomex_paper_width') || '80mm') as any
-      await printReceipt(order, selectedPrinter, {
-        restaurantName: user?.restaurantId ? 'Restaurant Receipt' : 'Receipt',
-        paperWidth: width
-      })
-      toast.success('Receipt sent to printer!')
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to print receipt')
-    } finally {
-      setActionLoading(false)
+      await apiClient.patch(
+        '/orders/mark-paid-bulk',
+        { orderIds: [order.id] },
+        { params: { restaurantId: user.restaurantId } }
+      )
+      await advanceStatus(order, 'Completed')
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Failed to settle order')
     }
   }
 
-  // ── Summary Stats ────────────────────────────────────────────────────────
-  const occupiedCount = activeOrderByTableId.size
-  const pendingCount  = orders.filter(o => o.status === 'Pending').length
-  const readyCount    = orders.filter(o => o.status === 'Ready').length
+  const handleBulkPay = async () => {
+    if (selectedIds.length === 0 || !user?.restaurantId) return
+    if (!isOnline) {
+      enqueue('MARK_PAID_BULK', { orderIds: selectedIds, restaurantId: user.restaurantId })
+      setSelectedIds([])
+      return
+    }
+    try {
+      await apiClient.patch(
+        '/orders/mark-paid-bulk',
+        { orderIds: selectedIds },
+        { params: { restaurantId: user.restaurantId } }
+      )
+      toast.success(`Marked ${selectedIds.length} orders paid`)
+      setSelectedIds([])
+      loadData()
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Bulk payment failed')
+    }
+  }
 
-  // ── Render ───────────────────────────────────────────────────────────────
-  if (loading) {
-    return (
-      <div className="h-full flex items-center justify-center bg-zinc-50 dark:bg-zinc-950 transition-colors duration-300">
-        <div className="flex flex-col items-center gap-4 text-zinc-500 dark:text-zinc-400">
-          <div className="w-10 h-10 border-4 border-accent border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm font-medium">Loading floor plan…</p>
-        </div>
-      </div>
-    )
+  const doPrintKOT = async (order: RawOrder) => {
+    if (!selectedPrinter) {
+      toast.error('Please select a printer first')
+      return
+    }
+    try {
+      const pw = (localStorage.getItem('onomex_paper_width') as '80mm' | '58mm') || '80mm'
+      await printKOT(toPrintable(order), selectedPrinter, { paperWidth: pw })
+      toast.success('KOT printed')
+    } catch (err: any) {
+      toast.error(err.message || 'Print KOT failed')
+    }
+  }
+
+  const doPrintReceipt = async (order: RawOrder) => {
+    if (!selectedPrinter) {
+      toast.error('Please select a printer first')
+      return
+    }
+    try {
+      const pw = (localStorage.getItem('onomex_paper_width') as '80mm' | '58mm') || '80mm'
+      await printReceipt(toPrintable(order), selectedPrinter, { paperWidth: pw })
+      toast.success('Receipt printed')
+    } catch (err: any) {
+      toast.error(err.message || 'Print receipt failed')
+    }
+  }
+
+  // Active order mapped by tableId for floor plan
+  const tableCards = useMemo(() => {
+    const activeStatuses = new Set(['Pending', 'Preparing', 'Ready', 'Served', 'Assigned', 'InTransit'])
+    return tables.map((t) => {
+      const activeOrder = orders.find(
+        (o) => (o.tableId === t.id || o.table?.id === t.id) && activeStatuses.has(o.status)
+      )
+      let cls = 'fr'
+      if (activeOrder) {
+        if (activeOrder.status === 'Ready') cls = 'rd'
+        else if (activeOrder.status === 'Pending') cls = 'pd'
+        else cls = 'pp'
+      }
+      return { table: t, activeOrder, cls }
+    })
+  }, [tables, orders])
+
+  const filteredTables = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return tableCards.filter(({ table, activeOrder, cls }) => {
+      if (floorFilter === 'free' && cls !== 'fr') return false
+      if (floorFilter === 'occupied' && cls === 'fr') return false
+      if (floorFilter === 'pending' && cls !== 'pd') return false
+      if (floorFilter === 'ready' && cls !== 'rd') return false
+      if (q) {
+        const tLabel = `table ${table.table_number ?? table.tableNumber ?? ''}`.toLowerCase()
+        const oId = (activeOrder?.id || '').toLowerCase()
+        if (!tLabel.includes(q) && !oId.includes(q)) return false
+      }
+      return true
+    })
+  }, [tableCards, floorFilter, search])
+
+  const filteredOrders = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    const list = orders.filter((o) => {
+      if (!q) return true
+      const id = o.id.toLowerCase()
+      const cust = (o.customer?.name || o.customer?.phone || '').toLowerCase()
+      const tbl = String(o.table?.table_number ?? o.table?.tableNumber ?? '').toLowerCase()
+      return id.includes(q) || cust.includes(q) || tbl.includes(q) || o.status.toLowerCase().includes(q)
+    })
+
+    return [...list].sort((a, b) => {
+      let cmp = 0
+      if (sortField === 'total') {
+        cmp = Number(a.total ?? a.totalAmount ?? 0) - Number(b.total ?? b.totalAmount ?? 0)
+      } else if (sortField === 'status') {
+        cmp = a.status.localeCompare(b.status)
+      } else {
+        cmp = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+      }
+      return sortAsc ? cmp : -cmp
+    })
+  }, [orders, search, sortField, sortAsc])
+
+  const totalPages = Math.max(1, Math.ceil(filteredOrders.length / pageSize))
+  const pagedOrders = filteredOrders.slice((page - 1) * pageSize, page * pageSize)
+
+  const toggleSort = (field: 'createdAt' | 'total' | 'status') => {
+    if (sortField === field) setSortAsc((a) => !a)
+    else {
+      setSortField(field)
+      setSortAsc(false)
+    }
   }
 
   return (
-    <div className="flex h-full bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-white overflow-hidden transition-colors duration-300">
+    <div className="pm">
+      {/* Toolbar */}
+      <div className="ptb">
+        <button
+          type="button"
+          className={`btn o ${autoPrint ? 'on' : ''}`}
+          onClick={() => {
+            const next = !autoPrint
+            setAutoPrint(next)
+            localStorage.setItem('onomex_auto_print_enabled', String(next))
+          }}
+        >
+          <PosIcon name="print" size={16} />
+          <span>Auto Print: {autoPrint ? 'ON' : 'OFF'}</span>
+        </button>
 
-      {/* ── LEFT: Table Grid ───────────────────────────────────────────── */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+        <select
+          value={selectedPrinter}
+          onChange={(e) => setSelectedPrinter(e.target.value)}
+          aria-label="Printer"
+        >
+          <option value="">Select Printer</option>
+          {printers.map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </select>
 
-        {/* Header */}
-        <div className="px-6 py-4 bg-white dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between flex-shrink-0 transition-colors duration-300">
-          <div>
-            <div className="flex items-center gap-4">
-              <h1 className="text-xl font-bold tracking-tight">Orders</h1>
-              <div className="flex bg-zinc-100 dark:bg-zinc-800 p-1 rounded-lg">
-                <button
-                  onClick={() => setViewMode('floor')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${viewMode === 'floor' ? 'bg-white dark:bg-zinc-600 text-zinc-900 dark:text-white shadow-sm' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
-                >Floor Plan</button>
-                <button
-                  onClick={() => setViewMode('list')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${viewMode === 'list' ? 'bg-white dark:bg-zinc-600 text-zinc-900 dark:text-white shadow-sm' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'}`}
-                >All Orders</button>
-              </div>
-            </div>
-            <p className="text-xs text-zinc-500 mt-0.5">
-              Updated {timeAgo(lastRefresh.toISOString())}
-            </p>
-          </div>
-          <div className="flex items-center gap-6">
-            {/* Sync Status indicator */}
-            {!isOnline ? (
-                <div className="flex items-center gap-1.5 text-xs font-medium text-red-500 bg-red-500/10 px-3 py-1.5 rounded-full animate-pulse">
-                    <WifiOff size={14} /> Offline ({queue.length} pending)
-                </div>
-            ) : queue.length > 0 ? (
-                <div className="flex items-center gap-1.5 text-xs font-medium text-amber-500 bg-amber-500/10 px-3 py-1.5 rounded-full animate-pulse">
-                    <RefreshCw size={14} className="animate-spin" /> Syncing {queue.length}...
-                </div>
-            ) : null}
+        {(!isOnline || queue.length > 0) && (
+          <span className="pl o">
+            {!isOnline ? 'Offline' : 'Syncing'} ({queue.length})
+          </span>
+        )}
 
-            {/* Quick-stat pills */}
-            <div className="flex items-center gap-3">
-              <div className="flex items-center gap-1.5 bg-zinc-100 dark:bg-zinc-800 px-3 py-1.5 rounded-full text-xs font-medium text-zinc-700 dark:text-zinc-300 transition-colors duration-300">
-                <span className="w-2 h-2 rounded-full bg-accent"></span>
-                {occupiedCount} Occupied
-              </div>
-              <div className="flex items-center gap-1.5 bg-zinc-100 dark:bg-zinc-800 px-3 py-1.5 rounded-full text-xs font-medium text-amber-600 dark:text-amber-400 transition-colors duration-300">
-                <Clock size={12} />
-                {pendingCount} Pending
-              </div>
-              <div className="flex items-center gap-1.5 bg-zinc-100 dark:bg-zinc-800 px-3 py-1.5 rounded-full text-xs font-medium text-green-600 dark:text-green-400 transition-colors duration-300">
-                <CheckCircle size={12} />
-                {readyCount} Ready
-              </div>
-            </div>
-            
-            {viewMode === 'floor' && (
-              <div className="flex items-center bg-zinc-100 dark:bg-zinc-800 rounded-lg p-1 transition-colors duration-300">
-                {(['all', 'free', 'occupied'] as const).map(f => (
-                  <button
-                    key={f}
-                    onClick={() => setFilter(f)}
-                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
-                      filter === f ? 'bg-white dark:bg-zinc-600 text-zinc-900 dark:text-white shadow-sm' : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                    }`}
-                  >
-                    {f.charAt(0).toUpperCase() + f.slice(1)}
-                  </button>
-                ))}
-              </div>
-            )}
-            
-            {printers.length > 0 && (
-              <div className="flex items-center gap-2">
-                <select 
-                  value={selectedPrinter} 
-                  onChange={e => {
-                    setSelectedPrinter(e.target.value)
-                    localStorage.setItem('onomex_receipt_printer', e.target.value)
-                    localStorage.setItem('onomex_kot_printer', e.target.value)
-                  }}
-                  className="bg-zinc-100 dark:bg-zinc-800 border-none rounded-lg px-2 py-1 text-xs text-zinc-600 dark:text-zinc-300 focus:ring-1 focus:ring-accent max-w-[130px]"
-                >
-                  {printers.map(p => (
-                    <option key={p.name} value={p.name}>{p.name}</option>
-                  ))}
-                </select>
-                <label className="flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-400 cursor-pointer">
-                  <input 
-                    type="checkbox" 
-                    checked={autoPrint}
-                    onChange={(e) => {
-                      setAutoPrint(e.target.checked)
-                      localStorage.setItem('onomex_auto_print_enabled', e.target.checked ? 'true' : 'false')
-                      localStorage.setItem('onomex_auto_print_kot', e.target.checked ? 'true' : 'false')
-                    }}
-                    className="rounded border-zinc-300 text-accent focus:ring-accent w-3 h-3"
-                  />
-                  Auto-print
-                </label>
-              </div>
-            )}
-
-            <div className="relative">
-              <input
-                type="text"
-                placeholder="Search phone / table..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="bg-zinc-100 dark:bg-zinc-800 border-none rounded-lg px-3 py-1.5 text-xs text-zinc-900 dark:text-white focus:ring-1 focus:ring-accent w-48 transition-colors duration-300"
-              />
-            </div>
-            
-            <button onClick={load} className="p-2 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white">
-              <RefreshCw size={16} />
-            </button>
-          </div>
-        </div>
-
-        {viewMode === 'floor' ? (
-          <>
-            {/* Legend */}
-            <div className="px-6 py-2 bg-zinc-50 dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800/50 flex items-center gap-6 text-xs text-zinc-500 flex-shrink-0 transition-colors duration-300">
-              <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded border-2 border-accent bg-accent/10 inline-block"></span> Occupied</span>
-              <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded border-2 border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 inline-block"></span> Free</span>
-              <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded border-2 border-green-500 bg-green-500/10 inline-block"></span> Order Ready</span>
-              <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded border-2 border-amber-500 bg-amber-500/10 inline-block"></span> Pending</span>
-            </div>
-
-            {/* Table Grid */}
-            <div className="flex-1 overflow-y-auto p-6">
-          {tables.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-zinc-600">
-              <UtensilsCrossed size={48} className="mb-4 opacity-30" />
-              <p className="font-medium">No tables found</p>
-              <p className="text-sm mt-1">Check restaurant configuration</p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-              {tables
-                .filter(table => {
-                  const activeOrder = activeOrderByTableId.get(table.id)
-                  const allTableOrders = orders.filter(o => o.tableId === table.id)
-                  
-                  // Status filter
-                  const isOccupied = !!activeOrder
-                  if (filter === 'free' && isOccupied) return false
-                  if (filter === 'occupied' && !isOccupied) return false
-
-                  // Search filter
-                  if (searchQuery) {
-                    const q = searchQuery.toLowerCase()
-                    const matchesTable = table.table_number.toLowerCase().includes(q)
-                    const matchesOrder = allTableOrders.some(o => 
-                      o.customer?.name.toLowerCase().includes(q) || 
-                      o.customer?.phone.toLowerCase().includes(q) ||
-                      o.id.toLowerCase().includes(q)
-                    )
-                    if (!matchesTable && !matchesOrder) return false
-                  }
-                  
-                  return true
-                })
-                .map(table => {
-                const activeOrder = activeOrderByTableId.get(table.id)
-                const isSelected  = selectedTable?.id === table.id
-                const isReady     = activeOrder?.status === 'Ready'
-                const isPending   = activeOrder?.status === 'Pending'
-                const isOccupied  = !!activeOrder
-
-                let borderClass = 'border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-500'
-                let bgClass     = 'bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800'
-                let dotColor    = 'bg-zinc-200 dark:bg-zinc-600'
-                let labelColor  = 'text-zinc-500 dark:text-zinc-400'
-
-                if (isOccupied) {
-                  if (isReady) {
-                    borderClass = 'border-green-500/60 hover:border-green-400'
-                    bgClass     = 'bg-green-500/5 hover:bg-green-500/10'
-                    dotColor    = 'bg-green-500 animate-pulse'
-                    labelColor  = 'text-green-400'
-                  } else if (isPending) {
-                    borderClass = 'border-amber-500/60 hover:border-amber-400'
-                    bgClass     = 'bg-amber-500/5 hover:bg-amber-500/10'
-                    dotColor    = 'bg-amber-400 animate-pulse'
-                    labelColor  = 'text-amber-400'
-                  } else {
-                    borderClass = 'border-accent/60 hover:border-accent'
-                    bgClass     = 'bg-accent/5 hover:bg-accent/10'
-                    dotColor    = 'bg-accent'
-                    labelColor  = 'text-accent'
-                  }
-                }
-
-                if (isSelected) {
-                  borderClass = borderClass.replace('hover:', '') + ' ring-2 ring-zinc-900/20 dark:ring-white/20'
-                }
-
-                return (
-                  <button
-                    key={table.id}
-                    onClick={() => {
-                      if (isSelected) {
-                        setSelectedTable(null)
-                        setSelectedOrderId(null)
-                      } else {
-                        setSelectedTable(table)
-                        setSelectedOrderId(activeOrder ? activeOrder.id : null)
-                      }
-                    }}
-                    className={`relative flex flex-col items-center justify-center aspect-square rounded-2xl border-2 transition-all cursor-pointer ${borderClass} ${bgClass}`}
-                  >
-                    <div className={`w-2.5 h-2.5 rounded-full mb-2 ${dotColor}`} />
-                    <span className="text-lg font-bold text-zinc-900 dark:text-white">{table.table_number}</span>
-                    {isOccupied && (
-                      <>
-                        <span className={`text-[10px] font-semibold ${labelColor} mt-1`}>
-                          {activeOrder?.status}
-                        </span>
-                        <span className="text-[9px] text-zinc-500 mt-0.5">
-                          {timeAgo(activeOrder!.createdAt)}
-                        </span>
-                      </>
-                    )}
-                    {!isOccupied && (
-                      <span className="text-[10px] text-zinc-400 dark:text-zinc-600 mt-1">Free</span>
-                    )}
-                    {isSelected && (
-                      <div className="absolute -top-1.5 -right-1.5 bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 rounded-full">
-                        <ChevronRight size={14} />
-                      </div>
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </div>
-      </>
-        ) : (
-          <AllOrdersList 
-            orders={orders} 
-            searchQuery={searchQuery} 
-            onPrintKOT={handlePrintKOT}
-            onPrintReceipt={handlePrintReceipt}
-            onSelectOrder={(o: any) => {
-              if (o.tableId) {
-                const table = tables.find(t => t.id === o.tableId)
-                if (table) {
-                  setSelectedTable(table)
-                  setSelectedOrderId(o.id)
-                  setViewMode('floor')
-                }
-              }
+        <div className="srch">
+          <PosIcon name="search" size={16} />
+          <input
+            type="text"
+            placeholder="Search table, order # or barcode..."
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setPage(1)
             }}
           />
-        )}
+        </div>
+
+        <button type="button" className="btn o" onClick={() => setScanModalOpen(true)}>
+          <PosIcon name="upi" size={16} />
+          <span>Scan</span>
+        </button>
+
+        <button type="button" className="btn" onClick={loadData}>
+          Refresh ⟳
+        </button>
       </div>
 
-      {/* ── RIGHT: Inspector Panel (ONLY RENDER IF SELECTED) ───────────────── */}
-      {selectedTable && (
-        <div className="w-96 flex flex-col border-l border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 animate-in slide-in-from-right duration-300 transition-colors">
-          {/* Panel Header */}
-          <div className="p-5 border-b border-zinc-200 dark:border-zinc-800 flex items-start justify-between flex-shrink-0">
-            <div>
-              <h2 className="text-xl font-bold">Table {selectedTable.table_number}</h2>
-              <p className="text-xs text-zinc-500 mt-0.5">
-                {selectedOrder ? 'Active order in progress' : 'No active orders'}
-              </p>
-            </div>
-            <button
-              onClick={() => setSelectedTable(null)}
-              className="p-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-500 dark:text-zinc-400 transition-colors"
-            >
-              <XCircle size={18} />
-            </button>
-          </div>
+      {/* Main Content Body */}
+      <div className="pbody">
+        <div className="vn" aria-label="Order Views">
+          <button
+            type="button"
+            className={view === 'floor' ? 'on' : ''}
+            onClick={() => setView('floor')}
+          >
+            <PosIcon name="floor" size={20} />
+            <span>Floor Plan</span>
+          </button>
+          <button
+            type="button"
+            className={view === 'all' ? 'on' : ''}
+            onClick={() => setView('all')}
+          >
+            <PosIcon name="all" size={20} />
+            <span>All Orders</span>
+          </button>
+        </div>
 
-          {/* Panel Body */}
-          {!selectedOrder ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-zinc-600">
-              <UtensilsCrossed size={48} className="mb-4 opacity-30" />
-              <p className="font-medium">Table is free</p>
-              <p className="text-sm mt-1 text-center">No active dine-in order for this table</p>
-            </div>
-          ) : (
+        <div className="oc">
+          {view === 'floor' ? (
             <>
-              {/* Order Meta */}
-              <div className="p-5 border-b border-zinc-800 space-y-2 flex-shrink-0">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-zinc-500 font-medium uppercase tracking-widest">Order ID</span>
-                  <span className="text-xs font-mono text-zinc-300">#{selectedOrder.id.slice(-8).toUpperCase()}</span>
+              <div className="otop">
+                <div>
+                  <h3 style={{ margin: 0 }}>Tables Floor Plan</h3>
+                  <small style={{ color: 'var(--mu)' }}>
+                    {tables.length} tables · {tableCards.filter((t) => t.cls !== 'fr').length} occupied
+                  </small>
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-zinc-500 font-medium uppercase tracking-widest">Placed</span>
-                  <span className="text-xs text-zinc-300">{new Date(selectedOrder.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · {timeAgo(selectedOrder.createdAt)}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-zinc-500 font-medium uppercase tracking-widest">Status</span>
-                  <span className={`text-xs font-semibold px-2.5 py-1 rounded-full border ${STATUS_COLOR[selectedOrder.status] ?? 'text-zinc-400 bg-zinc-800 border-zinc-700'}`}>
-                    {selectedOrder.status}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-zinc-500 font-medium uppercase tracking-widest">Payment</span>
-                  <span className={`text-xs font-bold px-2.5 py-1 rounded-full border ${selectedOrder.payment?.status === 'Paid' ? 'text-green-400 bg-green-400/10 border-green-400/20' : 'text-amber-400 bg-amber-400/10 border-amber-400/20'}`}>
-                    {selectedOrder.payment?.status === 'Paid' ? 'PAID' : 'UNPAID'}
-                  </span>
+                <div className="fc">
+                  <button
+                    type="button"
+                    className={floorFilter === 'all' ? 'all' : ''}
+                    onClick={() => setFloorFilter('all')}
+                  >
+                    Show All
+                  </button>
+                  <button
+                    type="button"
+                    className={floorFilter === 'free' ? 'on' : ''}
+                    onClick={() => setFloorFilter('free')}
+                  >
+                    Free Table
+                  </button>
+                  <button
+                    type="button"
+                    className={floorFilter === 'occupied' ? 'on' : ''}
+                    onClick={() => setFloorFilter('occupied')}
+                  >
+                    Occupied
+                  </button>
+                  <button
+                    type="button"
+                    className={floorFilter === 'pending' ? 'on' : ''}
+                    onClick={() => setFloorFilter('pending')}
+                  >
+                    Pending Order
+                  </button>
+                  <button
+                    type="button"
+                    className={floorFilter === 'ready' ? 'on' : ''}
+                    onClick={() => setFloorFilter('ready')}
+                  >
+                    Order Ready
+                  </button>
                 </div>
               </div>
 
-              {/* Order Items */}
-              <div className="flex-1 overflow-y-auto p-5">
-                <p className="text-xs font-semibold uppercase tracking-widest text-zinc-500 mb-3">Items</p>
-                <div className="space-y-2">
-                  {selectedOrder.items.map((item, i) => (
-                    <div key={i} className="flex items-center justify-between bg-zinc-50 dark:bg-zinc-950 rounded-xl px-4 py-3 border border-zinc-200 dark:border-zinc-800">
-                      <div className="flex-1 min-w-0">
-                        <p className="font-medium text-sm text-zinc-900 dark:text-zinc-100 truncate">{item.name}</p>
-                        <p className="text-xs text-zinc-500 mt-0.5">₹{item.unitPrice} × {item.quantity}</p>
-                      </div>
-                      <p className="font-semibold text-sm text-zinc-900 dark:text-white ml-4">₹{(item.unitPrice * item.quantity).toFixed(0)}</p>
-                    </div>
-                  ))}
-                </div>
+              <div className="sec">
+                <h3>Dining Floor</h3>
+                <small>{loading ? 'Loading tables...' : `${filteredTables.length} shown`}</small>
+              </div>
 
-                {selectedOrder.notes && (
-                  <div className="mt-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20">
-                    <p className="text-xs font-semibold text-amber-400 mb-1">Notes</p>
-                    <p className="text-sm text-amber-200">{selectedOrder.notes}</p>
-                  </div>
+              {filteredTables.length === 0 ? (
+                <div className="empty">No tables match the selected filter.</div>
+              ) : (
+                <div className="tg">
+                  {filteredTables.map(({ table, activeOrder, cls }) => {
+                    const num = table.table_number ?? table.tableNumber ?? '?'
+                    return (
+                      <div
+                        key={table.id}
+                        className={`t ${cls}`}
+                        onClick={() =>
+                          activeOrder
+                            ? setInspectOrder(activeOrder)
+                            : navigate(`/pos?tableId=${table.id}`)
+                        }
+                      >
+                        <b>Table {num}</b>
+                        <span>
+                          {activeOrder
+                            ? `#${activeOrder.id.slice(-6).toUpperCase()} · ${activeOrder.status}`
+                            : 'Available'}
+                        </span>
+                        <small>
+                          {activeOrder
+                            ? `₹${Math.round(Number(activeOrder.total ?? activeOrder.totalAmount ?? 0))}`
+                            : `${table.capacity || 4} seats`}
+                        </small>
+                        <div className="ta" onClick={(e) => e.stopPropagation()}>
+                          {activeOrder ? (
+                            <>
+                              <button
+                                type="button"
+                                title="Print KOT"
+                                onClick={() => doPrintKOT(activeOrder)}
+                              >
+                                <PosIcon name="print" size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                title="Inspect Order"
+                                onClick={() => setInspectOrder(activeOrder)}
+                              >
+                                <PosIcon name="eye" size={14} />
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              title="New Order"
+                              onClick={() => navigate(`/pos?tableId=${table.id}`)}
+                            >
+                              <PosIcon name="plus" size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="bar">
+                <h3>
+                  All Orders <small>{filteredOrders.length} orders</small>
+                </h3>
+                {selectedIds.length > 0 && (
+                  <button type="button" className="btn" onClick={handleBulkPay}>
+                    Mark {selectedIds.length} Paid
+                  </button>
                 )}
               </div>
 
-              {/* Totals & Actions */}
-              <div className="p-5 border-t border-zinc-200 dark:border-zinc-800 flex-shrink-0 space-y-4">
-                <div className="space-y-1.5">
-                  <div className="flex justify-between text-sm text-zinc-600 dark:text-zinc-400">
-                    <span>Subtotal</span>
-                    <span>₹{selectedOrder.subtotal.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between text-sm text-zinc-600 dark:text-zinc-400">
-                    <span>Tax</span>
-                    <span>₹{selectedOrder.tax.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between font-bold text-zinc-900 dark:text-white pt-1.5 border-t border-zinc-200 dark:border-zinc-800 border-dashed">
-                    <span>Total</span>
-                    <span>₹{selectedOrder.total.toFixed(2)}</span>
-                  </div>
-                </div>
+              <div className="scr">
+                <table>
+                  <thead>
+                    <tr>
+                      <th className="ck">
+                        <input
+                          type="checkbox"
+                          checked={
+                            pagedOrders.length > 0 &&
+                            pagedOrders.every((o) => selectedIds.includes(o.id))
+                          }
+                          onChange={(e) =>
+                            setSelectedIds(e.target.checked ? pagedOrders.map((o) => o.id) : [])
+                          }
+                        />
+                      </th>
+                      <th>Order #</th>
+                      <th>Table / Type</th>
+                      <th>Items</th>
+                      <th className="so" onClick={() => toggleSort('total')}>
+                        Total {sortField === 'total' ? (sortAsc ? '↑' : '↓') : ''}
+                      </th>
+                      <th className="so" onClick={() => toggleSort('status')}>
+                        Status {sortField === 'status' ? (sortAsc ? '↑' : '↓') : ''}
+                      </th>
+                      <th className="so" onClick={() => toggleSort('createdAt')}>
+                        Time {sortField === 'createdAt' ? (sortAsc ? '↑' : '↓') : ''}
+                      </th>
+                      <th className="ra">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedOrders.length === 0 ? (
+                      <tr>
+                        <td colSpan={8}>
+                          <div className="empty">No orders match your search.</div>
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedOrders.map((o) => {
+                        const checked = selectedIds.includes(o.id)
+                        const total = Math.round(Number(o.total ?? o.totalAmount ?? 0))
+                        const tNum = o.table?.table_number ?? o.table?.tableNumber
+                        return (
+                          <tr key={o.id}>
+                            <td className="ck">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setSelectedIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, o.id]
+                                      : prev.filter((id) => id !== o.id)
+                                  )
+                                }
+                              />
+                            </td>
+                            <td className="c1" data-l="Order">
+                              <b>#{o.id.slice(-8).toUpperCase()}</b>
+                            </td>
+                            <td data-l="Table">{tNum ? `Table ${tNum}` : o.orderType}</td>
+                            <td data-l="Items">{(o.items || []).length} items</td>
+                            <td data-l="Total">
+                              <b>₹{total.toLocaleString('en-IN')}</b>
+                            </td>
+                            <td data-l="Status">
+                              <span className={pillClass(o.status)}>{o.status}</span>
+                            </td>
+                            <td data-l="Time" style={{ color: 'var(--mu)' }}>
+                              {new Date(o.createdAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </td>
+                            <td className="ra" data-l="Actions">
+                              {NEXT_STATUS[o.status] && (
+                                <button
+                                  type="button"
+                                  className="ib2"
+                                  title={`Move to ${NEXT_STATUS[o.status]}`}
+                                  onClick={() => advanceStatus(o)}
+                                >
+                                  <PosIcon name="check" size={16} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="ib2"
+                                title="Print KOT"
+                                onClick={() => doPrintKOT(o)}
+                              >
+                                <PosIcon name="print" size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                className="ib2"
+                                title="View Details"
+                                onClick={() => setInspectOrder(o)}
+                              >
+                                <PosIcon name="eye" size={16} />
+                              </button>
+                            </td>
+                          </tr>
+                        )
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
 
-                {/* Action Buttons */}
-                <div className="space-y-2">
-                  {NEXT_STATUS[selectedOrder.status] && selectedOrder.orderType === 'Takeaway' && (NEXT_STATUS[selectedOrder.status] !== 'Ready' || user?.role === 'Kitchen') && (
-                    <button
-                      onClick={() => advanceStatus(selectedOrder)}
-                      disabled={actionLoading}
-                      className="w-full bg-accent hover:bg-accent-dark text-zinc-950 font-bold py-3 rounded-xl flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-                    >
-                      {actionLoading ? (
-                        <div className="w-4 h-4 border-2 border-zinc-950 border-t-transparent rounded-full animate-spin" />
-                      ) : (
-                        <>
-                          <CheckCircle size={18} />
-                          Mark as {NEXT_STATUS[selectedOrder.status]}
-                        </>
-                      )}
-                    </button>
-                  )}
-                  
-                  {selectedOrder && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        onClick={() => handlePrintReceipt(selectedOrder)}
-                        disabled={actionLoading}
-                        className="bg-accent hover:bg-accent-dark text-white font-bold py-3 rounded-xl flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 text-xs shadow-sm"
-                      >
-                        <FileText size={15} />
-                        Print Receipt
-                      </button>
-                      <button
-                        onClick={() => handlePrintKOT(selectedOrder)}
-                        disabled={actionLoading}
-                        className="bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 font-bold py-3 rounded-xl flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 text-xs"
-                      >
-                        <Printer size={15} />
-                        Print KOT
-                      </button>
-                    </div>
-                  )}
-                  
-                  {(() => {
-                    const unpaidOrders = orders.filter(o => o.tableId === selectedTable.id && o.payment?.status !== 'Paid' && o.status !== 'Cancelled')
-                    const unpaidTotal = unpaidOrders.reduce((sum, o) => sum + o.total, 0)
-                    
-                    if (unpaidOrders.length > 0) {
-                      return (
-                        <button
-                          onClick={() => settleTable(selectedTable.id, unpaidOrders.map(o => o.id))}
-                          disabled={actionLoading}
-                          className="w-full bg-green-500 hover:bg-green-600 text-zinc-950 font-bold py-3 rounded-xl flex items-center justify-center gap-2 transition-colors disabled:opacity-60 shadow-lg shadow-green-500/20"
-                        >
-                          <UtensilsCrossed size={18} />
-                          Settle Table (₹{unpaidTotal.toFixed(0)})
-                        </button>
-                      )
-                    }
-                    return null
-                  })()}
-
-                  {!['Delivered', 'Cancelled'].includes(selectedOrder.status) && (
-                    <button
-                      onClick={() => cancelOrder(selectedOrder)}
-                      disabled={actionLoading}
-                      className="w-full bg-zinc-800 hover:bg-red-500/20 hover:border-red-500/40 border border-zinc-700 text-zinc-300 hover:text-red-400 font-medium py-2.5 rounded-xl flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-                    >
-                      <XCircle size={16} />
-                      Cancel Order
-                    </button>
-                  )}
-                  {selectedOrder.status === 'Delivered' && (
-                    <div className="flex items-center justify-center gap-2 text-green-400 text-sm font-medium py-2">
-                      <CheckCircle size={16} />
-                      Order Completed
-                    </div>
-                  )}
+              <div className="pg">
+                <span>
+                  Page {page} of {totalPages}
+                </span>
+                <div>
+                  <button
+                    type="button"
+                    disabled={page <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  >
+                    ‹
+                  </button>
+                  <button type="button" className="on">
+                    {page}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={page >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  >
+                    ›
+                  </button>
                 </div>
               </div>
             </>
           )}
         </div>
+      </div>
+
+      {/* Order Inspector Modal */}
+      {inspectOrder && (
+        <div className="mb2" onClick={() => setInspectOrder(null)}>
+          <div className="md" onClick={(e) => e.stopPropagation()}>
+            <div className="mh">
+              <div>
+                <h3 style={{ margin: 0 }}>Order #{inspectOrder.id.slice(-8).toUpperCase()}</h3>
+                <small style={{ color: 'var(--mu)' }}>
+                  {inspectOrder.table?.table_number || inspectOrder.table?.tableNumber
+                    ? `Table ${inspectOrder.table.table_number ?? inspectOrder.table.tableNumber}`
+                    : inspectOrder.orderType}{' '}
+                  · {new Date(inspectOrder.createdAt).toLocaleString()}
+                </small>
+              </div>
+              <button type="button" className="mx" onClick={() => setInspectOrder(null)}>
+                <PosIcon name="x" size={18} />
+              </button>
+            </div>
+            <div className="mbd">
+              <div className="bar" style={{ marginBottom: 12 }}>
+                <span className={pillClass(inspectOrder.status)}>{inspectOrder.status}</span>
+                <b>
+                  Total: ₹
+                  {Math.round(
+                    Number(inspectOrder.total ?? inspectOrder.totalAmount ?? 0)
+                  ).toLocaleString('en-IN')}
+                </b>
+              </div>
+
+              {(inspectOrder.items || []).map((item, idx) => (
+                <div key={idx} className="li">
+                  <div>
+                    <b>
+                      {item.quantity} × {item.name || item.menuItem?.name || 'Item'}
+                    </b>
+                  </div>
+                  <b>
+                    ₹
+                    {Math.round(
+                      Number(item.unitPrice ?? item.price ?? item.menuItem?.price ?? 0) *
+                        Number(item.quantity || 1)
+                    )}
+                  </b>
+                </div>
+              ))}
+            </div>
+            <div className="mf" style={{ flexWrap: 'wrap' }}>
+              <button type="button" className="btn o" onClick={() => doPrintKOT(inspectOrder)}>
+                Print KOT
+              </button>
+              <button type="button" className="btn o" onClick={() => doPrintReceipt(inspectOrder)}>
+                Print Receipt
+              </button>
+              {inspectOrder.status !== 'Completed' && inspectOrder.status !== 'Cancelled' && (
+                <>
+                  <button
+                    type="button"
+                    className="btn o"
+                    style={{ color: 'var(--rd)' }}
+                    onClick={() => advanceStatus(inspectOrder, 'Cancelled')}
+                  >
+                    Cancel
+                  </button>
+                  {NEXT_STATUS[inspectOrder.status] ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => advanceStatus(inspectOrder)}
+                    >
+                      Mark {NEXT_STATUS[inspectOrder.status]}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => settleTable(inspectOrder)}
+                    >
+                      Settle &amp; Complete
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
+      {/* Manual Barcode Scan Modal */}
+      {scanModalOpen && (
+        <div className="mb2" onClick={() => setScanModalOpen(false)}>
+          <div className="md" onClick={(e) => e.stopPropagation()}>
+            <div className="mh">
+              <h3 style={{ margin: 0 }}>Scan Order Barcode</h3>
+              <button type="button" className="mx" onClick={() => setScanModalOpen(false)}>
+                <PosIcon name="x" size={18} />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (manualCode.trim()) {
+                  handleBarcodeScan(manualCode.trim())
+                  setManualCode('')
+                  setScanModalOpen(false)
+                }
+              }}
+            >
+              <div className="mbd fl">
+                <label htmlFor="manual-barcode" style={{ marginTop: 0 }}>
+                  Order Code or Barcode
+                </label>
+                <input
+                  id="manual-barcode"
+                  type="text"
+                  autoFocus
+                  placeholder="Enter e.g. #8F2A19BC or scan now..."
+                  value={manualCode}
+                  onChange={(e) => setManualCode(e.target.value)}
+                />
+              </div>
+              <div className="mf">
+                <button type="button" className="btn o" onClick={() => setScanModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn">
+                  Lookup Order
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

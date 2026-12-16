@@ -12,11 +12,16 @@ import {
   Settings2, 
   RefreshCw,
   FileText,
-  UtensilsCrossed
+  UtensilsCrossed,
+  Barcode,
+  Scan,
+  Volume2
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { printTestReceipt } from '../../utils/printReceipt'
 import { printKOT, type Order } from '../../utils/printKOT'
+import { detectOrderFromBarcode } from '../../utils/orderDetector'
+import { playScanBeep } from '../../utils/scanFeedback'
 
 export default function PrinterSettingsTab() {
   const { user } = useAuth()
@@ -31,6 +36,17 @@ export default function PrinterSettingsTab() {
   const [paperWidth, setPaperWidth] = useState<'80mm' | '58mm'>('80mm')
   const [testingReceipt, setTestingReceipt] = useState(false)
   const [testingKot, setTestingKot] = useState(false)
+  const [printBarcode, setPrintBarcode] = useState<boolean>(true)
+  const [barcodeFormat, setBarcodeFormat] = useState<'short' | 'full'>('short')
+  const [scannerTestInput, setScannerTestInput] = useState<string>('')
+  const [lastScannedResult, setLastScannedResult] = useState<{
+    code: string
+    time: string
+    found: boolean
+    orderId?: string
+    total?: number
+    table?: string
+  } | null>(null)
 
   // Network / LAN Printers state
   const [networkPrinters, setNetworkPrinters] = useState<any[]>([])
@@ -60,10 +76,14 @@ export default function PrinterSettingsTab() {
         const savedAuto = localStorage.getItem('onomex_auto_print_enabled')
         const savedMode = localStorage.getItem('onomex_auto_print_mode')
         const savedWidth = localStorage.getItem('onomex_paper_width') as '80mm' | '58mm'
+        const savedBarcode = localStorage.getItem('onomex_print_barcode')
+        const savedBarcodeFormat = localStorage.getItem('onomex_barcode_format')
 
         if (savedAuto !== null) setAutoPrintEnabled(savedAuto === 'true')
         if (savedMode) setAutoPrintMode(savedMode)
         if (savedWidth) setPaperWidth(savedWidth)
+        if (savedBarcode !== null) setPrintBarcode(savedBarcode !== 'false')
+        if (savedBarcodeFormat) setBarcodeFormat(savedBarcodeFormat as 'short' | 'full')
 
         // Find detected POS / Thermal printer
         const posPrinter = printersList.find((p: any) => /pos|kpc|caysn|thermal|receipt/i.test(p.name))
@@ -149,6 +169,54 @@ export default function PrinterSettingsTab() {
     toast.success(`Paper width set to ${width}`)
   }
 
+  const handleBarcodeToggle = (enabled: boolean) => {
+    setPrintBarcode(enabled)
+    localStorage.setItem('onomex_print_barcode', enabled ? 'true' : 'false')
+    toast.success(enabled ? 'Barcode enabled on receipts & KOT' : 'Barcode printing disabled')
+  }
+
+  const handleBarcodeFormatChange = (fmt: 'short' | 'full') => {
+    setBarcodeFormat(fmt)
+    localStorage.setItem('onomex_barcode_format', fmt)
+    toast.success(`Barcode format set to ${fmt === 'short' ? 'Compact 8-char Code' : 'Full CUID'}`)
+  }
+
+  const handleTestScan = async (code: string) => {
+    const clean = code.trim().replace(/^#/, '')
+    if (!clean) return
+    try {
+      const res = await detectOrderFromBarcode(clean, [], restaurantId)
+      if (res.found && res.order) {
+        playScanBeep(true)
+        setLastScannedResult({
+          code: clean,
+          time: new Date().toLocaleTimeString(),
+          found: true,
+          orderId: res.order.id,
+          total: res.order.total,
+          table: res.order.table?.table_number ? `Table ${res.order.table.table_number}` : res.order.orderType
+        })
+        toast.success(`🎯 Scanner verified! Order #${res.order.id.slice(-8).toUpperCase()} detected!`)
+      } else {
+        playScanBeep(false)
+        setLastScannedResult({
+          code: clean,
+          time: new Date().toLocaleTimeString(),
+          found: false
+        })
+        toast.error(`Scanner read "${clean}", but no matching order was found in system.`)
+      }
+    } catch {
+      playScanBeep(false)
+      setLastScannedResult({
+        code: clean,
+        time: new Date().toLocaleTimeString(),
+        found: false
+      })
+    }
+    setScannerTestInput('')
+  }
+
   // Local Test Prints
   const handleTestLocalReceipt = async () => {
     if (!selectedReceiptPrinter) {
@@ -158,8 +226,8 @@ export default function PrinterSettingsTab() {
     try {
       setTestingReceipt(true)
       toast.loading('Sending test receipt to printer...', { id: 'test-local-receipt' })
-      await printTestReceipt(selectedReceiptPrinter, paperWidth)
-      toast.success('Test receipt printed successfully!', { id: 'test-local-receipt' })
+      await printTestReceipt(selectedReceiptPrinter, paperWidth, printBarcode)
+      toast.success('Test receipt with Barcode printed successfully!', { id: 'test-local-receipt' })
     } catch (e: any) {
       toast.error(e.message || 'Failed to print test receipt', { id: 'test-local-receipt' })
     } finally {
@@ -190,8 +258,8 @@ export default function PrinterSettingsTab() {
         notes: 'Less spicy',
         createdAt: new Date().toISOString()
       }
-      await printKOT(sampleOrder, selectedKotPrinter, { paperWidth })
-      toast.success('Test KOT printed successfully!', { id: 'test-local-kot' })
+      await printKOT(sampleOrder, selectedKotPrinter, { paperWidth, includeBarcode: printBarcode, barcodeFormat })
+      toast.success('Test KOT with Barcode printed successfully!', { id: 'test-local-kot' })
     } catch (e: any) {
       toast.error(e.message || 'Failed to print test KOT', { id: 'test-local-kot' })
     } finally {
@@ -426,6 +494,130 @@ export default function PrinterSettingsTab() {
                   <option value="80mm">80mm (Standard POS-80 / KPC307-UEWB)</option>
                   <option value="58mm">58mm (Small 2-inch roll)</option>
                 </select>
+              </div>
+            </div>
+
+            {/* Barcode & Scanner Configuration */}
+            <div className="pt-4 border-t border-zinc-100 dark:border-zinc-800 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-accent/5 border border-accent/20">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 bg-accent/10 rounded-lg text-accent">
+                    <Barcode size={22} />
+                  </div>
+                  <div>
+                    <h4 className="font-bold text-sm text-zinc-900 dark:text-white flex items-center gap-2">
+                      Print Barcode on Receipts & Kitchen Tickets
+                    </h4>
+                    <p className="text-xs text-zinc-500 mt-0.5">
+                      Adds a scannable Code-128 barcode to every printed ticket. Handheld barcode scanners can scan this to detect and open the order instantly.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <label className="relative inline-flex items-center cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={printBarcode}
+                      onChange={(e) => handleBarcodeToggle(e.target.checked)}
+                      className="sr-only peer"
+                    />
+                    <div className="w-11 h-6 bg-zinc-200 peer-focus:outline-none rounded-full peer dark:bg-zinc-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-accent"></div>
+                  </label>
+                  <span className="text-xs font-bold text-zinc-700 dark:text-zinc-300 min-w-[50px]">
+                    {printBarcode ? 'ENABLED' : 'DISABLED'}
+                  </span>
+                </div>
+              </div>
+
+              {printBarcode && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 mb-1.5">
+                      Barcode Format
+                    </label>
+                    <select
+                      value={barcodeFormat}
+                      onChange={(e) => handleBarcodeFormatChange(e.target.value as 'short' | 'full')}
+                      className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-sm text-zinc-900 dark:text-white font-medium outline-none focus:border-accent"
+                    >
+                      <option value="short">Compact 8-char Code (#ABC12345) — Recommended for all 1D/2D Scanners</option>
+                      <option value="full">Full Database Order ID</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 mb-1.5">
+                      Audio Feedback
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => playScanBeep(true)}
+                      className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 rounded-lg text-sm font-semibold transition-colors"
+                    >
+                      <Volume2 size={16} className="text-accent" />
+                      Test Positive Scan Beep Sound
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Live Scanner Test Station */}
+              <div className="p-4 rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-50/50 dark:bg-zinc-950/50">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center gap-2">
+                    <Scan size={18} className="text-accent" />
+                    <span className="text-xs font-bold text-zinc-900 dark:text-white uppercase tracking-wider">
+                      Test Connected Barcode Scanner
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-zinc-400">Aim your scanner here and pull trigger</span>
+                </div>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Barcode size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+                    <input
+                      type="text"
+                      placeholder="Pull scanner trigger or type order code (e.g. #ABC12345)..."
+                      value={scannerTestInput}
+                      onChange={(e) => setScannerTestInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && scannerTestInput.trim()) {
+                          e.preventDefault()
+                          handleTestScan(scannerTestInput)
+                        }
+                      }}
+                      className="w-full pl-9 pr-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-sm font-mono text-zinc-900 dark:text-white outline-none focus:border-accent"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleTestScan(scannerTestInput)}
+                    disabled={!scannerTestInput.trim()}
+                    className="px-4 py-2 bg-accent text-white text-xs font-bold rounded-lg hover:opacity-90 disabled:opacity-50 transition-opacity"
+                  >
+                    Test Code
+                  </button>
+                </div>
+
+                {lastScannedResult && (
+                  <div className={`mt-3 p-3 rounded-lg border text-xs flex items-center justify-between ${
+                    lastScannedResult.found 
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                  }`}>
+                    <div className="flex items-center gap-2">
+                      {lastScannedResult.found ? <CheckCircle2 size={16} className="text-emerald-500" /> : <XCircle size={16} className="text-amber-500" />}
+                      <span>
+                        Scanned: <strong className="font-mono">#{lastScannedResult.code}</strong> at {lastScannedResult.time}
+                        {lastScannedResult.found && lastScannedResult.total !== undefined && (
+                          <span className="ml-2 font-semibold">({lastScannedResult.table} · ₹{lastScannedResult.total})</span>
+                        )}
+                      </span>
+                    </div>
+                    <span className="font-bold uppercase tracking-wider text-[10px]">
+                      {lastScannedResult.found ? 'ORDER DETECTED' : 'NO ORDER MATCH'}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           </div>

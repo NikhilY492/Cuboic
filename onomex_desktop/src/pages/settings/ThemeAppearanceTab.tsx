@@ -1,115 +1,184 @@
-import { useState, useEffect } from 'react'
-import { apiClient } from '../../api/apiClient'
-import { useAuth } from '../../contexts/AuthContext'
+import { useState } from 'react'
 import toast from 'react-hot-toast'
-import { Save, Loader2, Monitor, Moon, Sun } from 'lucide-react'
 import { useTheme } from '../../contexts/ThemeContext'
+import { PosIcon } from '../../components/PosIcons'
 
 export default function ThemeAppearanceTab() {
-  const { user } = useAuth()
-  const { theme, setTheme } = useTheme()
-  const restaurantId = user?.restaurantId ?? ''
+  const {
+    theme,
+    isDark,
+    setTheme,
+    prefs,
+    setPref,
+    isTouchActive,
+    isLiteActive,
+    isFullscreen,
+    fullscreenSupported,
+    toggleFullscreen,
+  } = useTheme()
 
-  const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [settings, setSettings] = useState<any>({
-    accentColor: '#3b82f6',
-    borderRadius: 'medium',
-  })
+  const [savedNotice, setSavedNotice] = useState('')
 
-  useEffect(() => {
-    if (!restaurantId) return
-    apiClient.get(`/settings/restaurant/${restaurantId}`)
-      .then(res => {
-        if (res.data.settings?.themeSettings) {
-          setSettings({ ...settings, ...res.data.settings.themeSettings })
-        }
-      })
-      .catch(() => toast.error('Failed to load theme settings'))
-      .finally(() => setLoading(false))
-  }, [restaurantId])
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setSaving(true)
-    try {
-      await apiClient.patch(`/settings/restaurant/${restaurantId}`, {
-        config: { themeSettings: settings }
-      })
-      toast.success('Theme settings saved')
-    } catch (error) {
-      toast.error('Failed to save settings')
-    } finally {
-      setSaving(false)
-    }
+  const notify = (msg: string) => {
+    setSavedNotice(msg)
+    toast.success(msg)
+    window.setTimeout(() => setSavedNotice(''), 2500)
   }
 
-  if (loading) return <div className="py-10 text-center text-zinc-500">Loading settings...</div>
-
   return (
-    <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 shadow-sm">
-      <div className="mb-6 border-b border-zinc-200 dark:border-zinc-800 pb-4">
-        <h2 className="text-xl font-bold text-zinc-900 dark:text-white mb-1">Theme & Appearance</h2>
-        <p className="text-sm text-zinc-500">Customize the look and feel of your POS system.</p>
+    <div>
+      <div className="sg first">
+        <h3>Appearance Theme</h3>
+        <small>Choose light or dark mode across all POS terminals</small>
       </div>
 
-      <form onSubmit={handleSave} className="space-y-8">
+      <div className="pfs" style={{ marginTop: 14, marginBottom: 20 }}>
+        <button
+          type="button"
+          className={`pf ${!isDark ? 'on' : ''}`}
+          onClick={() => {
+            setTheme('light')
+            notify('Switched to Light Mode')
+          }}
+        >
+          <PosIcon name="sun" size={20} />
+          <div>
+            <b>Light Mode</b>
+            <div style={{ fontSize: 12, color: 'var(--mu)' }}>Bright crisp daylight UI</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`pf ${isDark ? 'on' : ''}`}
+          onClick={() => {
+            setTheme('dark')
+            notify('Switched to Dark Mode')
+          }}
+        >
+          <PosIcon name="moon" size={20} />
+          <div>
+            <b>Dark Mode</b>
+            <div style={{ fontSize: 12, color: 'var(--mu)' }}>Low-glare night counter UI</div>
+          </div>
+        </button>
+      </div>
+
+      <div className="sg">
+        <h3>POS Terminal Optimisation</h3>
+        <small>Fine-tune touch targets, animations, and screen wake lock</small>
+      </div>
+
+      <div className="tgl">
         <div>
-          <h3 className="font-bold text-lg text-zinc-900 dark:text-white mb-4">Color Mode</h3>
-          <div className="grid grid-cols-3 gap-4">
-            <button 
-              type="button" 
-              onClick={() => setTheme('light')} 
-              className={`flex flex-col items-center justify-center p-4 rounded-xl border-2 transition-all ${theme === 'light' ? 'border-accent bg-accent/5' : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/50'}`}
-            >
-              <Sun size={24} className={theme === 'light' ? 'text-accent' : 'text-zinc-500'} />
-              <span className="mt-2 font-medium">Light</span>
-            </button>
-            <button 
-              type="button" 
-              onClick={() => setTheme('dark')} 
-              className={`flex flex-col items-center justify-center p-4 rounded-xl border-2 transition-all ${theme === 'dark' ? 'border-accent bg-accent/5' : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/50'}`}
-            >
-              <Moon size={24} className={theme === 'dark' ? 'text-accent' : 'text-zinc-500'} />
-              <span className="mt-2 font-medium">Dark</span>
-            </button>
-            <button 
-              type="button" 
-              onClick={() => setTheme('system')} 
-              className={`flex flex-col items-center justify-center p-4 rounded-xl border-2 transition-all ${theme === 'system' ? 'border-accent bg-accent/5' : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/50'}`}
-            >
-              <Monitor size={24} className={theme === 'system' ? 'text-accent' : 'text-zinc-500'} />
-              <span className="mt-2 font-medium">System</span>
-            </button>
+          <b>Touch Mode</b>
+          <div style={{ fontSize: 12.5, color: 'var(--mu)' }}>
+            Larger hit targets &amp; bottom table picker ({isTouchActive ? 'Currently Active' : 'Desktop Pointer'})
           </div>
         </div>
-
-        <div>
-          <h3 className="font-bold text-lg text-zinc-900 dark:text-white mb-4">Brand Color</h3>
-          <div className="flex gap-4 items-center">
-            <input 
-              type="color" 
-              value={settings.accentColor} 
-              onChange={e => setSettings({...settings, accentColor: e.target.value})} 
-              className="w-12 h-12 rounded cursor-pointer border-0 p-0" 
-            />
-            <input 
-              type="text" 
-              value={settings.accentColor} 
-              onChange={e => setSettings({...settings, accentColor: e.target.value})} 
-              className="px-4 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl outline-none focus:border-accent text-zinc-900 dark:text-white font-mono uppercase" 
-            />
-          </div>
-          <p className="text-xs text-zinc-500 mt-2">Choose the primary brand color for UI elements like buttons.</p>
+        <div className="seg3" style={{ display: 'inline-flex' }}>
+          {(['auto', 'on', 'off'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              className={`btn ${prefs.touch === m ? '' : 'o'}`}
+              style={{ border: 0 }}
+              onClick={() => {
+                setPref('touch', m)
+                notify(`Touch mode set to ${m.toUpperCase()}`)
+              }}
+            >
+              {m.charAt(0).toUpperCase() + m.slice(1)}
+            </button>
+          ))}
         </div>
+      </div>
 
-        <div className="pt-6 border-t border-zinc-200 dark:border-zinc-800 flex justify-end">
-          <button type="submit" disabled={saving} className="flex items-center gap-2 px-6 py-2.5 bg-accent text-white font-medium rounded-xl hover:opacity-90 transition-opacity disabled:opacity-50">
-            {saving ? <Loader2 size={18} className="animate-spin" /> : <Save size={18} />}
-            {saving ? 'Saving...' : 'Save Changes'}
+      <div className="tgl">
+        <div>
+          <b>Performance / Lite Mode</b>
+          <div style={{ fontSize: 12.5, color: 'var(--mu)' }}>
+            Disable shadows and transitions for low-power tablets ({isLiteActive ? 'Lite On' : 'Standard'})
+          </div>
+        </div>
+        <div className="seg3" style={{ display: 'inline-flex' }}>
+          {(['auto', 'on', 'off'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              className={`btn ${prefs.lite === m ? '' : 'o'}`}
+              style={{ border: 0 }}
+              onClick={() => {
+                setPref('lite', m)
+                notify(`Performance mode set to ${m.toUpperCase()}`)
+              }}
+            >
+              {m.charAt(0).toUpperCase() + m.slice(1)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="tgl">
+        <div>
+          <b>Large Item Cards</b>
+          <div style={{ fontSize: 12.5, color: 'var(--mu)' }}>
+            Increase menu tile height &amp; price typography on the POS billing screen
+          </div>
+        </div>
+        <button
+          type="button"
+          className={`sw ${prefs.big ? 'on' : ''}`}
+          aria-pressed={prefs.big}
+          onClick={() => {
+            const next = !prefs.big
+            setPref('big', next)
+            notify(next ? 'Large item cards enabled' : 'Standard card density restored')
+          }}
+        />
+      </div>
+
+      <div className="tgl">
+        <div>
+          <b>Keep Screen On</b>
+          <div style={{ fontSize: 12.5, color: 'var(--mu)' }}>
+            Prevent terminal display from sleeping while billing is open
+          </div>
+        </div>
+        <button
+          type="button"
+          className={`sw ${prefs.wake ? 'on' : ''}`}
+          aria-pressed={prefs.wake}
+          onClick={() => {
+            const next = !prefs.wake
+            setPref('wake', next)
+            notify(next ? 'Screen wake lock requested' : 'Wake lock released')
+          }}
+        />
+      </div>
+
+      {fullscreenSupported && (
+        <div className="tgl" style={{ borderBottom: 0 }}>
+          <div>
+            <b>Kiosk Full Screen</b>
+            <div style={{ fontSize: 12.5, color: 'var(--mu)' }}>
+              Expand terminal window edge-to-edge
+            </div>
+          </div>
+          <button type="button" className="btn o" onClick={toggleFullscreen}>
+            <PosIcon name="expand" size={16} />
+            <span style={{ marginLeft: 8 }}>
+              {isFullscreen ? 'Exit Full Screen' : 'Enter Full Screen'}
+            </span>
           </button>
         </div>
-      </form>
+      )}
+
+      {savedNotice && (
+        <div style={{ marginTop: 14, color: 'var(--pr)', fontSize: 13, fontWeight: 600 }}>
+          ✓ {savedNotice} (Active theme: {theme})
+        </div>
+      )}
     </div>
   )
 }

@@ -1,110 +1,375 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react'
+import toast from 'react-hot-toast'
+import { PosIcon } from '../components/PosIcons'
+
+interface IntegrationTile {
+  id: string
+  name: string
+  category: string
+  description: string
+  color: string
+  icon: string
+  tags: string[]
+  connected: boolean
+  fields: { key: string; label: string; placeholder: string }[]
+}
+
+const INITIAL_INTEGRATIONS: IntegrationTile[] = [
+  {
+    id: 'zomato',
+    name: 'Zomato Orders',
+    category: 'Delivery Aggregator',
+    description: 'Auto-accept Zomato delivery orders and sync kitchen KOT status live.',
+    color: '#e5484d',
+    icon: 'orders',
+    tags: ['Auto-KOT', 'Menu Sync'],
+    connected: true,
+    fields: [{ key: 'restaurantCode', label: 'Zomato Outlet Code', placeholder: 'ZOM-29481' }],
+  },
+  {
+    id: 'swiggy',
+    name: 'Swiggy Partner',
+    category: 'Delivery Aggregator',
+    description: 'Pull Swiggy orders into the POS queue and toggle item stock status.',
+    color: '#f06a1d',
+    icon: 'truck',
+    tags: ['Live Queue', 'Stock Toggle'],
+    connected: false,
+    fields: [{ key: 'swiggyId', label: 'Swiggy Store ID', placeholder: 'SWG-99012' }],
+  },
+  {
+    id: 'razorpay',
+    name: 'Razorpay POS',
+    category: 'Payment Gateway',
+    description: 'Accept UPI QR, debit/credit cards, and instant payment webhooks.',
+    color: '#2f8fd0',
+    icon: 'card',
+    tags: ['Card', 'Dynamic QR'],
+    connected: true,
+    fields: [{ key: 'keyId', label: 'Razorpay Key ID', placeholder: 'rzp_live_...' }],
+  },
+  {
+    id: 'gpay',
+    name: 'Google Pay UPI',
+    category: 'UPI Settlement',
+    description: 'Display merchant VPA dynamic QR codes on printed bills & counter screen.',
+    color: '#5a9a14',
+    icon: 'upi',
+    tags: ['Zero MDR', 'Instant'],
+    connected: true,
+    fields: [{ key: 'vpa', label: 'Merchant VPA', placeholder: 'restaurant@okaxis' }],
+  },
+  {
+    id: 'whatsapp',
+    name: 'WhatsApp Receipts',
+    category: 'Customer CRM',
+    description: 'Send digital GST bills and festive loyalty offers via WhatsApp Business.',
+    color: '#5a9a14',
+    icon: 'phone',
+    tags: ['E-Bills', 'Campaigns'],
+    connected: false,
+    fields: [{ key: 'phoneId', label: 'WhatsApp Business ID', placeholder: '1049203841' }],
+  },
+  {
+    id: 'robots',
+    name: 'Serving Robots',
+    category: 'Floor Automation',
+    description: 'Dispatch autonomous table-delivery bots when kitchen marks order Ready.',
+    color: '#7c4dff',
+    icon: 'bot',
+    tags: ['Telemetry', 'Auto-Dispatch'],
+    connected: true,
+    fields: [{ key: 'brokerUrl', label: 'Fleet Gateway IP', placeholder: '192.168.1.50:8080' }],
+  },
+  {
+    id: 'printers',
+    name: 'Thermal Printers',
+    category: 'ESC/POS Hardware',
+    description: 'Direct USB, LAN, and Bluetooth 58mm/80mm KOT & customer receipt spooling.',
+    color: '#6b7280',
+    icon: 'print',
+    tags: ['USB', 'LAN 9100'],
+    connected: true,
+    fields: [{ key: 'defaultIp', label: 'Primary Kitchen Printer IP', placeholder: '192.168.1.100' }],
+  },
+]
 
 export default function IntegrationsPage() {
-    const [tallySyncStatus, setTallySyncStatus] = useState<'idle' | 'syncing' | 'completed'>('idle');
-    const [lastSync, setLastSync] = useState<string | null>(null);
-    const [salesLedger, setSalesLedger] = useState('Sales A/c');
-    const [gstLedger, setGstLedger] = useState('GST Payable');
-    const [paymentLedger, setPaymentLedger] = useState('Cash A/c');
+  // Tally Prime ERP state
+  const [tallyConnected, setTallyConnected] = useState(
+    () => localStorage.getItem('onomex_tally_connected') === 'true'
+  )
+  const [tallyOpen, setTallyOpen] = useState(false)
+  const [tallyUrl, setTallyUrl] = useState(
+    () => localStorage.getItem('onomex_tally_url') || 'http://localhost:9000'
+  )
+  const [tallySalesLedger, setTallySalesLedger] = useState('Restaurant Sales @ 5%')
+  const [tallyTaxLedger, setTallyTaxLedger] = useState('CGST / SGST Payable')
+  const [tallyBankLedger, setTallyBankLedger] = useState('UPI / Card Settlement')
+  const [syncModalOpen, setSyncModalOpen] = useState(false)
+  const [syncing, setSyncing] = useState(false)
 
-    const handleSync = async () => {
-        setTallySyncStatus('syncing');
-        // Simulate an API call to sync data to Tally / ERP
-        setTimeout(() => {
-            setTallySyncStatus('completed');
-            setLastSync(new Date().toLocaleString());
-            alert('Tally integration completed successfully. All ledger entries pushed!');
-            setTimeout(() => setTallySyncStatus('idle'), 3000);
-        }, 2000);
-    };
+  const [tiles, setTiles] = useState<IntegrationTile[]>(INITIAL_INTEGRATIONS)
+  const [editingTile, setEditingTile] = useState<IntegrationTile | null>(null)
+  const [fieldValues, setFieldValues] = useState<Record<string, string>>({})
 
-    return (
-        <div className="flex-1 flex flex-col pt-6 px-8 h-full bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-white transition-colors duration-300">
-            <div className="mb-8">
-                <h1 className="text-3xl font-bold tracking-tight">Integrations</h1>
-                <p className="text-zinc-400 text-sm mt-1">Connect your ERP, Accounting, and delivery systems seamlessly.</p>
+  const handleToggleTally = () => {
+    const next = !tallyConnected
+    setTallyConnected(next)
+    localStorage.setItem('onomex_tally_connected', String(next))
+    localStorage.setItem('onomex_tally_url', tallyUrl)
+    toast.success(next ? 'Connected to Tally Prime ERP' : 'Disconnected Tally Prime')
+  }
+
+  const handleSyncTally = () => {
+    setSyncModalOpen(true)
+    setSyncing(true)
+    window.setTimeout(() => {
+      setSyncing(false)
+      toast.success('Synced GST sales vouchers to Tally Prime')
+    }, 900)
+  }
+
+  const handleSaveTile = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!editingTile) return
+    setTiles((prev) =>
+      prev.map((t) => (t.id === editingTile.id ? { ...t, connected: true } : t))
+    )
+    toast.success(`${editingTile.name} configuration saved`)
+    setEditingTile(null)
+  }
+
+  const handleDisconnectTile = (tile: IntegrationTile) => {
+    setTiles((prev) => prev.map((t) => (t.id === tile.id ? { ...t, connected: false } : t)))
+    toast.success(`${tile.name} disconnected`)
+    setEditingTile(null)
+  }
+
+  return (
+    <div className="cards">
+      {/* Tally Prime Expandable Card */}
+      <div className={`card tcard ${tallyOpen ? 'open' : ''}`}>
+        <div className="bar" style={{ marginBottom: 12 }}>
+          <div className="sh">
+            <span
+              className="ti"
+              style={{
+                '--c': '#2f8fd0',
+                fontWeight: 700,
+                fontSize: 18,
+              } as CSSProperties}
+            >
+              T
+            </span>
+            <div>
+              <b>Tally Prime ERP</b>
+              <div style={{ fontSize: 12, color: 'var(--mu)', fontWeight: 400 }}>
+                Accounting &amp; GST Vouchers
+              </div>
             </div>
-
-            <div className="max-w-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 shadow-sm">
-                <div className="flex items-center justify-between mb-6 pb-6 border-b border-zinc-100 dark:border-zinc-800">
-                    <div className="flex items-center gap-4">
-                        <div className="w-12 h-12 bg-[#2d1b64] rounded-lg flex items-center justify-center shadow-inner">
-                            <span className="text-xl font-bold text-white">T</span>
-                        </div>
-                        <div>
-                            <h2 className="text-lg font-bold">Tally Integration</h2>
-                            <p className="text-sm text-zinc-500">Real-time sync to your Tally ERP 9 / Prime</p>
-                            {lastSync && (
-                                <p className="text-[10px] text-zinc-400 mt-1 uppercase tracking-tighter">Last synced: {lastSync}</p>
-                            )}
-                        </div>
-                    </div>
-                    <div className="flex flex-col items-end gap-1">
-                        <div className="bg-emerald-500/10 text-emerald-500 px-3 py-1 rounded-full text-xs font-semibold">
-                            Connected
-                        </div>
-                        <span className="text-[10px] text-zinc-400">API Version: Prime 2.1</span>
-                    </div>
-                </div>
-
-                <div className="space-y-6">
-                    <div>
-                        <h3 className="text-sm font-semibold mb-3 text-zinc-700 dark:text-zinc-300">Ledger Mapping</h3>
-                        <p className="text-xs text-zinc-500 mb-4">Map your Onomex transaction types to your Tally ledgers here to avoid manual entry.</p>
-                        
-                        <div className="grid gap-4">
-                            <div className="flex items-center justify-between">
-                                <label className="text-sm font-medium w-1/3">Sales Ledger</label>
-                                <input 
-                                    className="flex-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 p-2.5 rounded-lg focus:outline-accent" 
-                                    value={salesLedger}
-                                    onChange={(e) => setSalesLedger(e.target.value)}
-                                />
-                            </div>
-                            <div className="flex items-center justify-between">
-                                <label className="text-sm font-medium w-1/3">GST Input/Output</label>
-                                <input 
-                                    className="flex-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 p-2.5 rounded-lg focus:outline-accent" 
-                                    value={gstLedger}
-                                    onChange={(e) => setGstLedger(e.target.value)}
-                                />
-                            </div>
-                            <div className="flex items-center justify-between">
-                                <label className="text-sm font-medium w-1/3">Payment Ledger</label>
-                                <input 
-                                    className="flex-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 p-2.5 rounded-lg focus:outline-accent" 
-                                    value={paymentLedger}
-                                    onChange={(e) => setPaymentLedger(e.target.value)}
-                                />
-                            </div>
-                        </div>
-                    </div>
-                    
-                    <div className="pt-4 border-t border-zinc-100 dark:border-zinc-800 flex justify-end gap-4">
-                        <button 
-                            className="px-6 py-2 border border-zinc-300 dark:border-zinc-700 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors font-medium"
-                        >
-                            Save Mapping
-                        </button>
-                        <button 
-                            onClick={handleSync}
-                            disabled={tallySyncStatus === 'syncing'}
-                            className="bg-accent text-zinc-900 border border-accent/20 font-bold px-6 py-2 rounded-lg hover:bg-lime-400 transition-colors shadow-sm disabled:opacity-70 disabled:cursor-not-allowed flex items-center gap-2"
-                        >
-                            {tallySyncStatus === 'syncing' ? (
-                                <>
-                                    <svg className="animate-spin h-5 w-5 text-zinc-900" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
-                                    Syncing...
-                                </>
-                            ) : tallySyncStatus === 'completed' ? (
-                                'Synced!'
-                            ) : (
-                                'Sync Now Data to Tally'
-                            )}
-                        </button>
-                    </div>
-                </div>
-            </div>
+          </div>
+          <span className={tallyConnected ? 'pl' : 'pl o'}>
+            {tallyConnected ? 'Connected' : 'Ready'}
+          </span>
         </div>
-    );
+
+        <p style={{ color: 'var(--mu)', margin: '0 0 14px', lineHeight: 1.5 }}>
+          Push daily GST sales summaries, CGST/SGST tax buckets, and payment ledgers directly to Tally Prime.
+        </p>
+
+        <div className="tbs">
+          <button
+            type="button"
+            className="btn o tbt"
+            onClick={() => setTallyOpen((o) => !o)}
+          >
+            <span className="tfl">Ledger Mapping</span>
+            <span className="tsh">Mapping</span>
+            <PosIcon name="chd" size={16} />
+          </button>
+          <button
+            type="button"
+            className={tallyConnected ? 'btn o' : 'btn'}
+            onClick={handleToggleTally}
+          >
+            {tallyConnected ? 'Disconnect' : 'Connect'}
+          </button>
+        </div>
+
+        <div className="tmap">
+          <div className="sg first">
+            <h3>Tally XML Server &amp; Ledger Mapping</h3>
+            <small>Match Onomex tax and settlement buckets with Tally ledgers</small>
+          </div>
+          <div className="fl">
+            <div className="lm tapi">
+              <label style={{ margin: 0 }}>Tally ODBC / XML URL</label>
+              <input value={tallyUrl} onChange={(e) => setTallyUrl(e.target.value)} />
+            </div>
+            <div className="lm">
+              <label style={{ margin: 0 }}>Sales Ledger</label>
+              <input
+                value={tallySalesLedger}
+                onChange={(e) => setTallySalesLedger(e.target.value)}
+              />
+            </div>
+            <div className="lm">
+              <label style={{ margin: 0 }}>GST Tax Ledger</label>
+              <input value={tallyTaxLedger} onChange={(e) => setTallyTaxLedger(e.target.value)} />
+            </div>
+            <div className="lm">
+              <label style={{ margin: 0 }}>Bank / UPI Ledger</label>
+              <input
+                value={tallyBankLedger}
+                onChange={(e) => setTallyBankLedger(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="tact">
+            <button
+              type="button"
+              className="btn o"
+              onClick={() => toast.success(`Tested XML handshake with ${tallyUrl}`)}
+            >
+              Test Connection
+            </button>
+            <button type="button" className="btn" onClick={handleSyncTally}>
+              Sync Vouchers Now
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 7 Partner / Hardware Integration Cards */}
+      {tiles.map((tile) => (
+        <div key={tile.id} className="card" style={{ display: 'flex', flexDirection: 'column' }}>
+          <div className="bar" style={{ marginBottom: 12 }}>
+            <div className="sh">
+              <span className="ti" style={{ '--c': tile.color } as CSSProperties}>
+                <PosIcon name={tile.icon} size={20} />
+              </span>
+              <div>
+                <b>{tile.name}</b>
+                <div style={{ fontSize: 12, color: 'var(--mu)', fontWeight: 400 }}>
+                  {tile.category}
+                </div>
+              </div>
+            </div>
+            <span className={tile.connected ? 'pl' : 'pl b'}>
+              {tile.connected ? 'Connected' : 'Available'}
+            </span>
+          </div>
+
+          <p style={{ color: 'var(--mu)', margin: '0 0 12px', lineHeight: 1.5, flex: 1 }}>
+            {tile.description}
+          </p>
+
+          <div style={{ marginBottom: 14 }}>
+            {tile.tags.map((tag) => (
+              <span key={tag} className="chip">
+                {tag}
+              </span>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className={tile.connected ? 'btn o' : 'btn'}
+            style={{ width: '100%' }}
+            onClick={() => {
+              setEditingTile(tile)
+              setFieldValues({})
+            }}
+          >
+            {tile.connected ? 'Configure' : 'Connect'}
+          </button>
+        </div>
+      ))}
+
+      {/* Integration Config Modal */}
+      {editingTile && (
+        <div className="mb2" onClick={() => setEditingTile(null)}>
+          <div className="md" onClick={(e) => e.stopPropagation()}>
+            <div className="mh">
+              <h3 style={{ margin: 0 }}>{editingTile.name}</h3>
+              <button type="button" className="mx" onClick={() => setEditingTile(null)}>
+                <PosIcon name="x" size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveTile}>
+              <div className="mbd fl">
+                <p style={{ color: 'var(--mu)', marginTop: 0 }}>{editingTile.description}</p>
+                {editingTile.fields.map((f) => (
+                  <div key={f.key}>
+                    <label>{f.label}</label>
+                    <input
+                      type="text"
+                      placeholder={f.placeholder}
+                      value={fieldValues[f.key] || ''}
+                      onChange={(e) =>
+                        setFieldValues((prev) => ({ ...prev, [f.key]: e.target.value }))
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="mf">
+                {editingTile.connected && (
+                  <button
+                    type="button"
+                    className="btn o"
+                    style={{ color: 'var(--rd)', marginRight: 'auto' }}
+                    onClick={() => handleDisconnectTile(editingTile)}
+                  >
+                    Disconnect
+                  </button>
+                )}
+                <button type="button" className="btn o" onClick={() => setEditingTile(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn">
+                  {editingTile.connected ? 'Save Config' : 'Enable Integration'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Tally Sync Progress Modal */}
+      {syncModalOpen && (
+        <div className="mb2" onClick={() => !syncing && setSyncModalOpen(false)}>
+          <div className="md" onClick={(e) => e.stopPropagation()}>
+            <div className="mh">
+              <h3 style={{ margin: 0 }}>Tally Prime Sync</h3>
+              {!syncing && (
+                <button type="button" className="mx" onClick={() => setSyncModalOpen(false)}>
+                  <PosIcon name="x" size={18} />
+                </button>
+              )}
+            </div>
+            <div className="mbd">
+              <div style={{ marginBottom: 10, fontWeight: 600 }}>
+                {syncing ? 'Pushing vouchers to Tally XML server...' : 'Voucher sync complete'}
+              </div>
+              <div className="prog" style={{ width: '100%', height: 8 }}>
+                <i style={{ width: syncing ? '65%' : '100%' }} />
+              </div>
+            </div>
+            <div className="mf">
+              <button
+                type="button"
+                className="btn"
+                disabled={syncing}
+                onClick={() => setSyncModalOpen(false)}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }

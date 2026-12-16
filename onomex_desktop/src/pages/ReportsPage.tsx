@@ -1,239 +1,398 @@
-import { useState, useEffect } from 'react';
-import { useAuth } from '../contexts/AuthContext';
-import { apiClient } from '../api/apiClient';
-import * as XLSX from 'xlsx';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import * as XLSX from 'xlsx'
+import jsPDF from 'jspdf'
+import autoTable from 'jspdf-autotable'
+import toast from 'react-hot-toast'
+import { apiClient } from '../api/apiClient'
+import { useAuth } from '../contexts/AuthContext'
+import { PosIcon } from '../components/PosIcons'
 
-type OrderType = {
-    id: string;
-    total: number;
-    subTotal: number;
-    platformFee: number;
-    createdAt: string;
-    status: string;
-};
+interface ReportOrder {
+  id: string
+  orderType?: string
+  total?: number
+  totalAmount?: number
+  tax?: number
+  subtotal?: number
+  status?: string
+  paymentMethod?: string
+  payment?: { method?: string; status?: string }
+  createdAt: string
+}
 
 export default function ReportsPage() {
-    const { user } = useAuth();
-    const [orders, setOrders] = useState<OrderType[]>([]);
-    const [loading, setLoading] = useState(true);
+  const { user } = useAuth()
+  const [orders, setOrders] = useState<ReportOrder[]>([])
+  const [loading, setLoading] = useState(true)
+  const [search, setSearch] = useState('')
+  const [exportOpen, setExportOpen] = useState(false)
+  const [page, setPage] = useState(1)
+  const pageSize = 12
 
-    const netRevenue = orders.reduce((sum, o) => sum + o.total, 0);
-    const avgOrderValue = orders.length > 0 ? netRevenue / orders.length : 0;
-    const pendingOrders = orders.filter(o => o.status === 'Pending').length;
+  useEffect(() => {
+    const load = async () => {
+      setLoading(true)
+      try {
+        const res = await apiClient.get('/orders', {
+          params: { outletId: user?.outletId },
+        })
+        setOrders(res.data || [])
+      } catch (err) {
+        console.error('Reports load error', err)
+        toast.error('Failed to load orders for reports')
+      } finally {
+        setLoading(false)
+      }
+    }
+    load()
+  }, [user?.outletId])
 
-    const fetchOrders = async () => {
-        if (!user?.outletId) return;
-        try {
-            const { data } = await apiClient.get(`/orders?outletId=${user.outletId}`);
-            setOrders(data);
-        } catch (e) {
-            console.error("Failed to fetch orders", e);
-        } finally {
-            setLoading(false);
-        }
-    };
+  const validOrders = useMemo(
+    () => orders.filter((o) => o.status !== 'Cancelled'),
+    [orders]
+  )
 
-    useEffect(() => {
-        fetchOrders();
-    }, [user]);
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return validOrders.filter((o) => {
+      if (!q) return true
+      const method = (o.payment?.method || o.paymentMethod || '').toLowerCase()
+      return (
+        o.id.toLowerCase().includes(q) ||
+        (o.orderType || '').toLowerCase().includes(q) ||
+        method.includes(q) ||
+        (o.status || '').toLowerCase().includes(q)
+      )
+    })
+  }, [validOrders, search])
 
-    const handleExportExcel = () => {
-        if (orders.length === 0) return alert('No data to export');
-        
-        const worksheetData = orders.map(o => ({
-            'Order ID': o.id,
-            'Date': new Date(o.createdAt).toLocaleDateString(),
-            'Time': new Date(o.createdAt).toLocaleTimeString(),
-            'Status': o.status,
-            'SubTotal': o.subTotal,
-            'Platform Fee': o.platformFee,
-            'Total Amount': o.total,
-            // Mock GST Data (Assuming 5% GST included)
-            'GST (5%)': (o.subTotal * 0.05).toFixed(2),
-        }));
+  const totalSales = filtered.reduce(
+    (s, o) => s + Number(o.total ?? o.totalAmount ?? 0),
+    0
+  )
+  const taxableValue = totalSales / 1.05
+  const totalGst = totalSales - taxableValue
+  const cgst = totalGst / 2
 
-        const ws = XLSX.utils.json_to_sheet(worksheetData);
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, "Sales Report");
-        XLSX.writeFile(wb, "Sales_Report.xlsx");
-    };
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const paged = filtered.slice((page - 1) * pageSize, page * pageSize)
 
-    const handleExportCSV = () => {
-        if (orders.length === 0) return alert('No data to export');
-        
-        const worksheetData = orders.map(o => ({
-            'Order ID': o.id,
-            'Date': new Date(o.createdAt).toLocaleDateString(),
-            'Time': new Date(o.createdAt).toLocaleTimeString(),
-            'Status': o.status,
-            'SubTotal': o.subTotal,
-            'Platform Fee': o.platformFee,
-            'Total Amount': o.total,
-            'GST (5%)': (o.subTotal * 0.05).toFixed(2),
-        }));
+  const exportCsv = () => {
+    const headers = ['OrderID', 'Date', 'Type', 'TaxableValue', 'CGST_2_5', 'SGST_2_5', 'Total', 'Method', 'Status']
+    const lines = [
+      headers.join(','),
+      ...filtered.map((o) => {
+        const tot = Number(o.total ?? o.totalAmount ?? 0)
+        const taxBase = tot / 1.05
+        const gstHalf = (tot - taxBase) / 2
+        return [
+          o.id,
+          new Date(o.createdAt).toISOString(),
+          o.orderType || 'DineIn',
+          taxBase.toFixed(2),
+          gstHalf.toFixed(2),
+          gstHalf.toFixed(2),
+          tot.toFixed(2),
+          o.payment?.method || o.paymentMethod || 'Cash',
+          o.status || 'Completed',
+        ].join(',')
+      }),
+    ]
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `onomex-gst-report-${new Date().toISOString().split('T')[0]}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+    setExportOpen(false)
+    toast.success('GST Report exported as CSV')
+  }
 
-        const ws = XLSX.utils.json_to_sheet(worksheetData);
-        const csv = XLSX.utils.sheet_to_csv(ws);
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = "Sales_Report.csv";
-        link.click();
-    };
+  const exportExcel = () => {
+    const rows = filtered.map((o) => {
+      const tot = Number(o.total ?? o.totalAmount ?? 0)
+      const taxBase = tot / 1.05
+      const gst = tot - taxBase
+      return {
+        OrderID: `#${o.id.slice(-8).toUpperCase()}`,
+        Date: new Date(o.createdAt).toLocaleString(),
+        Type: o.orderType || 'DineIn',
+        TaxableValue: Number(taxBase.toFixed(2)),
+        CGST: Number((gst / 2).toFixed(2)),
+        SGST: Number((gst / 2).toFixed(2)),
+        TotalAmount: Number(tot.toFixed(2)),
+        PaymentMethod: o.payment?.method || o.paymentMethod || 'Cash',
+        Status: o.status || 'Completed',
+      }
+    })
+    const ws = XLSX.utils.json_to_sheet(rows)
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, 'Sales_GST')
+    XLSX.writeFile(wb, `onomex-gst-report-${new Date().toISOString().split('T')[0]}.xlsx`)
+    setExportOpen(false)
+    toast.success('GST Report exported to Excel')
+  }
 
-    const handleExportPDF = () => {
-        if (orders.length === 0) return alert('No data to export');
-        
-        const doc = new jsPDF();
-        doc.text("Sales & GST Report", 14, 20);
-        
-        const tableColumn = ["Order ID", "Date", "Status", "SubTotal", "GST (5%)", "Total"];
-        const tableRows: any[] = [];
-        
-        orders.forEach(o => {
-            const ticketData = [
-                o.id.slice(-6),
-                new Date(o.createdAt).toLocaleDateString(),
-                o.status,
-                `${o.subTotal}`,
-                `${(o.subTotal * 0.05).toFixed(2)}`,
-                `${o.total}`,
-            ];
-            tableRows.push(ticketData);
-        });
+  const exportPdf = () => {
+    const doc = new jsPDF()
+    doc.setFontSize(16)
+    doc.text('Onomex POS — Sales & GST Compliance Report', 14, 18)
+    doc.setFontSize(10)
+    doc.text(
+      `Generated: ${new Date().toLocaleString()} | Orders: ${filtered.length} | Gross: Rs. ${totalSales.toFixed(2)}`,
+      14,
+      26
+    )
 
-        autoTable(doc, {
-            head: [tableColumn],
-            body: tableRows,
-            startY: 30,
-        });
+    autoTable(doc, {
+      startY: 32,
+      head: [['Order #', 'Date', 'Type', 'Taxable', 'GST (5%)', 'Total', 'Method']],
+      body: filtered.slice(0, 100).map((o) => {
+        const tot = Number(o.total ?? o.totalAmount ?? 0)
+        const taxBase = tot / 1.05
+        const gst = tot - taxBase
+        return [
+          `#${o.id.slice(-8).toUpperCase()}`,
+          new Date(o.createdAt).toLocaleDateString(),
+          o.orderType || 'DineIn',
+          taxBase.toFixed(2),
+          gst.toFixed(2),
+          tot.toFixed(2),
+          o.payment?.method || o.paymentMethod || 'Cash',
+        ]
+      }),
+    })
+    doc.save(`onomex-gst-report-${new Date().toISOString().split('T')[0]}.pdf`)
+    setExportOpen(false)
+    toast.success('GST PDF exported')
+  }
 
-        doc.save("Sales_Report.pdf");
-    };
+  const exportGstr1Json = () => {
+    const payload = {
+      generatedAt: new Date().toISOString(),
+      outletId: user?.outletId || 'default',
+      summary: {
+        totalOrders: filtered.length,
+        totalSales: Number(totalSales.toFixed(2)),
+        taxableValue: Number(taxableValue.toFixed(2)),
+        cgst: Number(cgst.toFixed(2)),
+        sgst: Number(cgst.toFixed(2)),
+      },
+      b2cs: [
+        {
+          rate: 5,
+          txval: Number(taxableValue.toFixed(2)),
+          camt: Number(cgst.toFixed(2)),
+          samt: Number(cgst.toFixed(2)),
+        },
+      ],
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `gstr1-summary-${new Date().toISOString().split('T')[0]}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    setExportOpen(false)
+    toast.success('GSTR-1 JSON exported')
+  }
 
-    return (
-        <div className="flex-1 flex flex-col pt-6 px-8 h-full bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-white transition-colors duration-300">
-            <div className="mb-8">
-                <h1 className="text-3xl font-bold tracking-tight">Reports & Exports</h1>
-                <p className="text-zinc-400 text-sm mt-1">Download your sales, tax, and GST compliance reports.</p>
-            </div>
-
-            {/* KPI Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
-                <div className="bg-white dark:bg-zinc-900 p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm">
-                    <p className="text-xs font-bold text-zinc-500 uppercase tracking-widest mb-1">Net Revenue</p>
-                    <p className="text-2xl font-black text-zinc-900 dark:text-white">₹{netRevenue.toLocaleString()}</p>
-                </div>
-                <div className="bg-white dark:bg-zinc-900 p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm">
-                    <p className="text-xs font-bold text-zinc-500 uppercase tracking-widest mb-1">Total Orders</p>
-                    <p className="text-2xl font-black text-zinc-900 dark:text-white">{orders.length}</p>
-                </div>
-                <div className="bg-white dark:bg-zinc-900 p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm">
-                    <p className="text-xs font-bold text-zinc-500 uppercase tracking-widest mb-1">Average Ticket</p>
-                    <p className="text-2xl font-black text-zinc-900 dark:text-white">₹{avgOrderValue.toFixed(0)}</p>
-                </div>
-                <div className="bg-white dark:bg-zinc-900 p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm">
-                    <p className="text-xs font-bold text-zinc-500 uppercase tracking-widest mb-1">Attention Required</p>
-                    <p className="text-2xl font-black text-amber-500">{pendingOrders} Pending</p>
-                </div>
-            </div>
-
-            <div className="flex-1 flex flex-col md:flex-row gap-8 min-h-0 overflow-hidden">
-                {/* Reports Export Section */}
-                <div className="w-full md:w-96 flex flex-col gap-6">
-                    <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 shadow-sm flex flex-col">
-                        <div className="mb-6">
-                            <h2 className="text-xl font-bold flex items-center gap-2">
-                                Sales & Tax (GST)
-                            </h2>
-                            <p className="text-sm text-zinc-500 mt-1">
-                                Comprehensive order data including subtotals, platform fees, and estimated 5% GST calculations.
-                            </p>
-                        </div>
-                        
-                        <div className="space-y-3">
-                            <button 
-                                onClick={handleExportExcel}
-                                disabled={loading}
-                                className="w-full flex items-center justify-between px-4 py-3 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-500/20 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition-colors font-semibold disabled:opacity-50"
-                            >
-                                <span className="flex items-center gap-2">
-                                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
-                                    Export Excel
-                                </span>
-                                <span className="text-[10px] font-bold opacity-75">.XLSX</span>
-                            </button>
-                            
-                            <button 
-                                onClick={handleExportPDF}
-                                disabled={loading}
-                                className="w-full flex items-center justify-between px-4 py-3 bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-400 border border-red-100 dark:border-red-500/20 rounded-xl hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors font-semibold disabled:opacity-50"
-                            >
-                                <span className="flex items-center gap-2">
-                                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" /></svg>
-                                    Export PDF
-                                </span>
-                                <span className="text-[10px] font-bold opacity-75 mr-1">.PDF</span>
-                            </button>
-
-                            <button 
-                                onClick={handleExportCSV}
-                                disabled={loading}
-                                className="w-full flex items-center justify-between px-4 py-3 bg-zinc-50 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors font-semibold disabled:opacity-50"
-                            >
-                                <span className="flex items-center gap-2">
-                                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 10h16M4 14h16M4 18h16" /></svg>
-                                    Export CSV
-                                </span>
-                                <span className="text-[10px] font-bold opacity-75">.CSV</span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                {/* Recent Orders Preview */}
-                <div className="flex-1 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl flex flex-col shadow-sm overflow-hidden mb-8">
-                    <div className="p-4 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
-                        <h3 className="font-bold text-zinc-900 dark:text-zinc-100">Recent Order Data</h3>
-                        <span className="text-xs text-zinc-500">Live Preview</span>
-                    </div>
-                    <div className="flex-1 overflow-y-auto">
-                        <table className="w-full text-left text-sm">
-                            <thead className="bg-zinc-50 dark:bg-zinc-950/50 sticky top-0 border-b border-zinc-100 dark:border-zinc-800">
-                                <tr>
-                                    <th className="px-4 py-3 font-semibold text-zinc-500">Order ID</th>
-                                    <th className="px-4 py-3 font-semibold text-zinc-500">Amount</th>
-                                    <th className="px-4 py-3 font-semibold text-zinc-500">Status</th>
-                                    <th className="px-4 py-3 font-semibold text-zinc-500">Date</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                                {orders.slice(0, 15).map(order => (
-                                    <tr key={order.id} className="hover:bg-zinc-50/50 dark:hover:bg-zinc-800/30">
-                                        <td className="px-4 py-3 font-mono text-xs">#{order.id.slice(-6).toUpperCase()}</td>
-                                        <td className="px-4 py-3 font-semibold">₹{order.total}</td>
-                                        <td className="px-4 py-3">
-                                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                                order.status === 'Pending' ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400' :
-                                                order.status === 'Completed' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400' :
-                                                'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400'
-                                            }`}>
-                                                {order.status}
-                                            </span>
-                                        </td>
-                                        <td className="px-4 py-3 text-zinc-400">{new Date(order.createdAt).toLocaleDateString()}</td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                        {orders.length === 0 && (
-                            <div className="py-20 text-center text-zinc-500 italic">No sales data available for this outlet.</div>
-                        )}
-                    </div>
-                </div>
-            </div>
+  return (
+    <div>
+      {/* Top 4 KPI Cards */}
+      <div className="g4 kd" style={{ marginBottom: 16 }}>
+        <div className="card">
+          <div className="sh">
+            <span className="ti" style={{ '--c': '#5a9a14' } as CSSProperties}>
+              <PosIcon name="cash" size={20} />
+            </span>
+            <span>Total Sales</span>
+          </div>
+          <div className="sv">₹{Math.round(totalSales).toLocaleString('en-IN')}</div>
+          <div className="sd">
+            <span>Gross bill value</span>
+          </div>
         </div>
-    );
+
+        <div className="card">
+          <div className="sh">
+            <span className="ti" style={{ '--c': '#2f8fd0' } as CSSProperties}>
+              <PosIcon name="receipt" size={20} />
+            </span>
+            <span>Taxable Value</span>
+          </div>
+          <div className="sv">₹{Math.round(taxableValue).toLocaleString('en-IN')}</div>
+          <div className="sd">
+            <span>Net ex-tax revenue</span>
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="sh">
+            <span className="ti" style={{ '--c': '#f06a1d' } as CSSProperties}>
+              <PosIcon name="pie" size={20} />
+            </span>
+            <span>GST Liability (5%)</span>
+          </div>
+          <div className="sv">₹{Math.round(totalGst).toLocaleString('en-IN')}</div>
+          <div className="sd">
+            <span>
+              CGST ₹{Math.round(cgst)} + SGST ₹{Math.round(cgst)}
+            </span>
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="sh">
+            <span className="ti" style={{ '--c': '#7c4dff' } as CSSProperties}>
+              <PosIcon name="reports" size={20} />
+            </span>
+            <span>Billable Orders</span>
+          </div>
+          <div className="sv">{filtered.length}</div>
+          <div className="sd">
+            <span className="up">GST compliant</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Recent Orders / Live Export Table */}
+      <div className="card">
+        <div className="bar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <h3>Recent Orders</h3>
+            <span className="pl">● Live Preview</span>
+          </div>
+
+          <div className="tr">
+            <div className="srch">
+              <PosIcon name="search" size={16} />
+              <input
+                type="text"
+                placeholder="Filter by ID, method, status..."
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value)
+                  setPage(1)
+                }}
+              />
+            </div>
+
+            <div className="dd">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setExportOpen((o) => !o)}
+              >
+                <PosIcon name="download" size={16} />
+                <span>Export Sales &amp; Tax - GST ⌄</span>
+              </button>
+              {exportOpen && (
+                <div className="dm">
+                  <button type="button" onClick={exportCsv}>
+                    CSV Report (.csv)
+                  </button>
+                  <button type="button" onClick={exportExcel}>
+                    Excel Sheet (.xlsx)
+                  </button>
+                  <button type="button" onClick={exportPdf}>
+                    PDF Tax Statement (.pdf)
+                  </button>
+                  <button type="button" onClick={exportGstr1Json}>
+                    GSTR-1 Filing (.json)
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="scr">
+          <table>
+            <thead>
+              <tr>
+                <th>Order #</th>
+                <th>Date</th>
+                <th>Type</th>
+                <th>Taxable (₹)</th>
+                <th>GST 5% (₹)</th>
+                <th>Total (₹)</th>
+                <th>Method</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr>
+                  <td colSpan={8}>
+                    <div className="empty">Loading sales report data...</div>
+                  </td>
+                </tr>
+              ) : paged.length === 0 ? (
+                <tr>
+                  <td colSpan={8}>
+                    <div className="empty">No matching transactions.</div>
+                  </td>
+                </tr>
+              ) : (
+                paged.map((o) => {
+                  const tot = Number(o.total ?? o.totalAmount ?? 0)
+                  const taxBase = tot / 1.05
+                  const gst = tot - taxBase
+                  const method = o.payment?.method || o.paymentMethod || 'Cash'
+                  return (
+                    <tr key={o.id}>
+                      <td className="c1" data-l="Order">
+                        <b>#{o.id.slice(-8).toUpperCase()}</b>
+                      </td>
+                      <td data-l="Date" style={{ color: 'var(--mu)' }}>
+                        {new Date(o.createdAt).toLocaleString()}
+                      </td>
+                      <td data-l="Type">{o.orderType || 'DineIn'}</td>
+                      <td data-l="Taxable">₹{taxBase.toFixed(2)}</td>
+                      <td data-l="GST">₹{gst.toFixed(2)}</td>
+                      <td data-l="Total">
+                        <b>₹{tot.toFixed(2)}</b>
+                      </td>
+                      <td data-l="Method">{method}</td>
+                      <td data-l="Status">
+                        <span className="pl">{o.status || 'Completed'}</span>
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="pg">
+          <span>
+            Page {page} of {totalPages}
+          </span>
+          <div>
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              ‹
+            </button>
+            <button type="button" className="on">
+              {page}
+            </button>
+            <button
+              type="button"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            >
+              ›
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
 }

@@ -14,12 +14,24 @@ import Layout from './components/Layout'
 import { useAuth } from './contexts/AuthContext'
 import { connectSocket, disconnectSocket } from './api/socket'
 import { useAutoPrint } from './hooks/useAutoPrint'
+import { useBarcodeScanner } from './hooks/useBarcodeScanner'
 
 function App() {
   useAutoPrint()
   const navigate = useNavigate()
   const location = useLocation()
   const { user, isLoading } = useAuth()
+
+  // Global Barcode Scanner listener:
+  // When a barcode is scanned on any screen (Dashboard, POS, Reports, etc.), navigate straight to /orders to inspect it
+  useBarcodeScanner({
+    onScan: (code) => {
+      if (location.pathname !== '/orders') {
+        navigate(`/orders?scan=${encodeURIComponent(code)}`)
+      }
+    },
+    enabled: !!user
+  })
 
   useEffect(() => {
     if (!isLoading) {

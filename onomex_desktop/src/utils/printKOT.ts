@@ -28,7 +28,13 @@ export interface Order {
   } | null
 }
 
-export const printKOT = async (order: Order, printerName: string, options?: { paperWidth?: '80mm' | '58mm' }) => {
+export interface KOTPrintOptions {
+  paperWidth?: '80mm' | '58mm'
+  includeBarcode?: boolean
+  barcodeFormat?: 'short' | 'full'
+}
+
+export const printKOT = async (order: Order, printerName: string, options?: KOTPrintOptions) => {
   if (!window.ipcRenderer) {
     throw new Error('Printing is only available in the desktop app.')
   }
@@ -43,7 +49,7 @@ export const printKOT = async (order: Order, printerName: string, options?: { pa
     { type: 'text', value: `Order ID: #${order.id.slice(-8).toUpperCase()}`, style: { textAlign: 'center', fontSize: '13px', fontFamily: 'monospace' } },
     { type: 'text', value: `Date: ${new Date(order.createdAt).toLocaleString()}`, style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace' } },
     { type: 'text', value: order.orderType === 'Takeaway' ? 'TYPE: TAKEAWAY' : `TABLE: ${order.table?.table_number || 'COUNTER'}`, style: { fontWeight: '800', textAlign: 'center', fontSize: '18px', marginBottom: '8px', marginTop: '4px', fontFamily: 'monospace' } },
-    { type: 'text', value: '========================================', style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace' } }
+    { type: 'text', value: '<div style="border-top:2px solid #000; margin:4px 0; width:100%;"></div>', style: { width: '100%' } }
   ]
 
   order.items.forEach(item => {
@@ -56,13 +62,48 @@ export const printKOT = async (order: Order, printerName: string, options?: { pa
 
   if (order.notes) {
     printData.push(
-      { type: 'text', value: '----------------------------------------', style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace' } },
+      { type: 'text', value: '<div style="border-top:1px dashed #000; margin:3px 0; width:100%;"></div>', style: { width: '100%' } },
       { type: 'text', value: `SPECIAL INSTRUCTIONS:\n${order.notes}`, style: { fontWeight: '700', fontSize: '13px', fontFamily: 'monospace' } }
     )
   }
 
+  // Barcode Section for Barcode Scanner Detection in Kitchen / Pass
+  const isBarcodeEnabled = options?.includeBarcode !== undefined 
+    ? options.includeBarcode 
+    : localStorage.getItem('onomex_print_barcode') !== 'false'
+
+  if (isBarcodeEnabled && order.id) {
+    const barcodeFormat = options?.barcodeFormat || (localStorage.getItem('onomex_barcode_format') as any) || 'short'
+    const barcodeValue = barcodeFormat === 'full' 
+      ? order.id 
+      : (order.id.length > 8 ? order.id.slice(-8).toUpperCase() : order.id.toUpperCase())
+
+    printData.push(
+      { type: 'text', value: '<div style="border-top:1px dashed #000; margin:4px 0 2px 0; width:100%;"></div>', style: { width: '100%' } },
+      {
+        type: 'barCode',
+        value: barcodeValue,
+        height: 40,
+        width: 1,
+        displayValue: true,
+        fontsize: 11,
+        style: {
+          display: 'block',
+          width: '100%',
+          textAlign: 'center',
+          margin: '4px auto 2px auto'
+        }
+      },
+      {
+        type: 'text',
+        value: '<div style="text-align:center; font-size:10px; font-family:monospace; color:#000; letter-spacing:1px; margin-top:2px;">SCAN BARCODE TO DETECT ORDER</div>',
+        style: { width: '100%' }
+      }
+    )
+  }
+
   printData.push(
-    { type: 'text', value: '========================================', style: { textAlign: 'center', fontSize: '12px', fontFamily: 'monospace' } },
+    { type: 'text', value: '<div style="border-top:2px solid #000; margin:4px 0; width:100%;"></div>', style: { width: '100%' } },
     { type: 'text', value: '&nbsp;', style: { height: '35px', margin: '20px 0' } }
   )
 

@@ -1,588 +1,735 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { io } from 'socket.io-client'
 import { apiClient } from '../api/apiClient'
 import { useAuth } from '../contexts/AuthContext'
-import socket from '../api/socket'
-import { analyticsApi, type RevenueTrends, type MenuAnalytics, type CustomerInsights } from '../api/analytics'
-import { IndianRupee, ShoppingBag, Clock, Zap, Loader2 } from 'lucide-react'
-import { useTheme } from '../contexts/ThemeContext'
 import {
-  LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
-  BarChart, Bar, PieChart, Pie, Cell
-} from 'recharts'
+  analyticsApi,
+  type CustomerInsights,
+  type MenuAnalytics,
+  type RevenueTrends,
+} from '../api/analytics'
+import { HexBadge, KpiCustomIcon, PosIcon } from '../components/PosIcons'
 
-type Timeframe = 'today' | '7d' | '30d' | '3m' | 'custom'
+const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'https://3.133.139.46'
 
-const CHIPS: { label: string; value: Timeframe; subLabel: string }[] = [
-  { label: 'Today', value: 'today', subLabel: 'Today' },
-  { label: '7 Days', value: '7d', subLabel: 'Last 7 Days' },
-  { label: '30 Days', value: '30d', subLabel: 'Last 30 Days' },
-  { label: '3 Months', value: '3m', subLabel: 'Last 3 Months' },
-  { label: 'Custom', value: 'custom', subLabel: 'Custom Range' },
-]
-
-function localDate(d: Date): string {
-  return d.toLocaleDateString('en-CA')
+interface OrderRecord {
+  id: string
+  totalAmount?: number
+  status?: string
+  createdAt?: string
 }
 
-function getDateRange(tf: Timeframe): { startDate: string; endDate: string } {
-  const today = new Date()
-  const endDate = localDate(today)
+interface RobotRecord {
+  id: string
+  status?: string
+}
 
-  const tomorrowDate = new Date(today)
-  tomorrowDate.setDate(tomorrowDate.getDate() + 1)
-  const tomorrow = localDate(tomorrowDate)
+type RangeKey = 'today' | 'week' | 'month' | 'quarter' | 'year' | 'custom'
 
-  const sub = (days: number) => {
-    const d = new Date(today)
-    d.setDate(d.getDate() - days)
-    return localDate(d)
-  }
+const CAT_COLORS = ['#2f8fd0', '#5a9a14', '#f06a1d', '#7c4dff', '#e5484d', '#0ea5e9']
+const CAT_ICONS = ['cloche', 'cup', 'glass', 'bucket', 'pie', 'list']
 
-  switch (tf) {
-    case 'today': return { startDate: endDate, endDate: tomorrow }
-    case '7d': return { startDate: sub(7), endDate: tomorrow }
-    case '30d': return { startDate: sub(30), endDate: tomorrow }
-    case '3m': {
-      const d = new Date(today)
-      d.setMonth(d.getMonth() - 3)
-      return { startDate: localDate(d), endDate: tomorrow }
+function fmtCompact(val: number): string {
+  if (val >= 100000) return `${(val / 100000).toFixed(1)}L`
+  if (val >= 1000) return `${(val / 1000).toFixed(val >= 10000 ? 0 : 1)}k`
+  return `${Math.round(val)}`
+}
+
+function buildSmoothSvgPath(points: { x: number; y: number }[]) {
+  if (points.length === 0) return { line: '', area: '' }
+  if (points.length === 1) {
+    const p = points[0]
+    return {
+      line: `M 0 ${p.y} L 1000 ${p.y}`,
+      area: `M 0 300 L 0 ${p.y} L 1000 ${p.y} L 1000 300 Z`,
     }
-    default: return { startDate: sub(30), endDate: tomorrow }
   }
-}
-
-interface LiveStats {
-  todaySales: number
-  todayOrders: number
-  pendingOrders: number
-  activeRobots: number
+  let line = `M ${points[0].x} ${points[0].y}`
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i]
+    const p1 = points[i + 1]
+    const cx = (p0.x + p1.x) / 2
+    line += ` C ${cx} ${p0.y}, ${cx} ${p1.y}, ${p1.x} ${p1.y}`
+  }
+  const area = `${line} L ${points[points.length - 1].x} 300 L ${points[0].x} 300 Z`
+  return { line, area }
 }
 
 export default function DashboardPage() {
   const { user } = useAuth()
-  const { theme } = useTheme()
-  const isDark = theme === 'dark'
-  const restaurantId = user?.restaurantId ?? ''
+  const [orders, setOrders] = useState<OrderRecord[]>([])
+  const [robots, setRobots] = useState<RobotRecord[]>([])
+  const [revenueTrends, setRevenueTrends] = useState<RevenueTrends | null>(null)
+  const [menuAnalytics, setMenuAnalytics] = useState<MenuAnalytics | null>(null)
+  const [customerInsights, setCustomerInsights] = useState<CustomerInsights | null>(null)
+  const [loading, setLoading] = useState(true)
 
-  const [liveStats, setLiveStats] = useState<LiveStats>({ todaySales: 0, todayOrders: 0, pendingOrders: 0, activeRobots: 0 })
-  const [loadingLive, setLoadingLive] = useState(true)
+  const [range, setRange] = useState<RangeKey>('week')
+  const [customOpen, setCustomOpen] = useState(false)
+  const [customStart, setCustomStart] = useState(() => {
+    const d = new Date()
+    d.setDate(d.getDate() - 14)
+    return d.toISOString().split('T')[0]
+  })
+  const [customEnd, setCustomEnd] = useState(() => new Date().toISOString().split('T')[0])
+  const [appliedCustom, setAppliedCustom] = useState<{ start: string; end: string } | null>(null)
 
-  // Analytics State
-  const [selectedTimeframe, setSelectedTimeframe] = useState<Timeframe>('30d')
-  const [customStart, setCustomStart] = useState('')
-  const [customEnd, setCustomEnd] = useState('')
-  const [appliedStart, setAppliedStart] = useState('')
-  const [appliedEnd, setAppliedEnd] = useState('')
+  const [hoverBarIdx, setHoverBarIdx] = useState<number | null>(null)
+  const [hoverPeakIdx, setHoverPeakIdx] = useState<number | null>(null)
+  const [catView, setCatView] = useState<'bubble' | 'list'>('bubble')
 
-  const [loadingAnalytics, setLoadingAnalytics] = useState(false)
-  const [revenueData, setRevenueData] = useState<RevenueTrends | null>(null)
-  const [menuData, setMenuData] = useState<MenuAnalytics | null>(null)
-  const [customerData, setCustomerData] = useState<CustomerInsights | null>(null)
-
-  const activeDates = selectedTimeframe === 'custom'
-    ? { startDate: appliedStart, endDate: appliedEnd }
-    : getDateRange(selectedTimeframe)
-
-  const activeSubLabel = selectedTimeframe === 'custom' && appliedStart && appliedEnd
-    ? `${appliedStart} → ${appliedEnd}`
-    : CHIPS.find(c => c.value === selectedTimeframe)?.subLabel ?? ''
-
-  // 1. Load Live Info (For Top Cards)
-  const loadLiveStats = useCallback(async () => {
-    if (!restaurantId) return
-    try {
-      const [ordersRes, robotsRes] = await Promise.all([
-        apiClient.get('/orders', { params: { restaurantId } }),
-        apiClient.get('/robots', { params: { restaurantId } }).catch(() => ({ data: [] }))
-      ])
-
-      const allOrders = ordersRes.data as any[]
-      const today = new Date()
-      today.setHours(0, 0, 0, 0)
-
-      const todayOrders = allOrders.filter(o => new Date(o.createdAt) >= today)
-      const completedToday = todayOrders.filter(o => o.status === 'Delivered')
-      const todaySales = completedToday.reduce((s, o) => s + (o.total ?? 0), 0)
-      const pendingOrders = allOrders.filter(o => ['Pending', 'Confirmed', 'Preparing'].includes(o.status)).length
-
-      const robots = robotsRes.data as any[]
-      const activeRobots = robots.filter(r => r.isOnline).length
-
-      setLiveStats({ todaySales, todayOrders: todayOrders.length, pendingOrders, activeRobots })
-    } catch (e) {
-      console.error('Failed to load live stats', e)
-    } finally {
-      setLoadingLive(false)
+  const getDateRange = (key: RangeKey) => {
+    const end = new Date()
+    const start = new Date()
+    let timeframe: 'daily' | 'weekly' | 'monthly' = 'daily'
+    if (key === 'today') {
+      start.setHours(0, 0, 0, 0)
+    } else if (key === 'week') {
+      start.setDate(end.getDate() - 6)
+    } else if (key === 'month') {
+      start.setDate(end.getDate() - 29)
+    } else if (key === 'quarter') {
+      start.setDate(end.getDate() - 89)
+      timeframe = 'weekly'
+    } else if (key === 'year') {
+      start.setFullYear(end.getFullYear() - 1)
+      timeframe = 'monthly'
+    } else if (key === 'custom' && appliedCustom) {
+      return { start: appliedCustom.start, end: appliedCustom.end, timeframe: 'daily' as const }
     }
-  }, [restaurantId])
-
-  // 2. Load Analytics Arrays
-  const loadAnalytics = useCallback(async (startDate: string, endDate: string) => {
-    if (!restaurantId || !startDate || !endDate) return
-
-    setLoadingAnalytics(true)
-    try {
-      const [rev, menu, cust] = await Promise.all([
-        analyticsApi.getRevenueTrends(restaurantId, startDate, endDate),
-        analyticsApi.getMenuAnalytics(restaurantId, startDate, endDate),
-        analyticsApi.getCustomerInsights(restaurantId, startDate, endDate),
-      ])
-
-      setRevenueData(rev)
-      setMenuData(menu)
-      setCustomerData(cust)
-    } catch (error) {
-      console.error('Failed to load analytics charts', error)
-    } finally {
-      setLoadingAnalytics(false)
+    return {
+      start: start.toISOString().split('T')[0],
+      end: end.toISOString().split('T')[0],
+      timeframe,
     }
-  }, [restaurantId])
-
-  useEffect(() => {
-    loadLiveStats()
-  }, [loadLiveStats])
-
-  useEffect(() => {
-    if (!activeDates.startDate || !activeDates.endDate) return
-    loadAnalytics(activeDates.startDate, activeDates.endDate)
-  }, [restaurantId, selectedTimeframe, appliedStart, appliedEnd, loadAnalytics])
-
-  useEffect(() => {
-    if (!restaurantId) return
-    socket.on(`order:new:${restaurantId}`, loadLiveStats)
-    socket.on(`order:updated:${restaurantId}`, loadLiveStats)
-    return () => {
-      socket.off(`order:new:${restaurantId}`, loadLiveStats)
-      socket.off(`order:updated:${restaurantId}`, loadLiveStats)
-    }
-  }, [restaurantId, loadLiveStats])
-
-  const handleApplyCustom = () => {
-    setAppliedStart(customStart)
-    setAppliedEnd(customEnd)
   }
 
-  const liveCards = [
-    { label: "Today's Revenue", value: loadingLive ? '...' : `₹${liveStats.todaySales.toFixed(0)}`, icon: IndianRupee, color: 'text-accent', bg: 'bg-accent/10', border: 'border-accent/20' },
-    { label: "Today's Orders", value: loadingLive ? '...' : liveStats.todayOrders, icon: ShoppingBag, color: 'text-sky-500', bg: 'bg-sky-500/10', border: 'border-sky-500/20' },
-    { label: 'Active Orders', value: loadingLive ? '...' : liveStats.pendingOrders, icon: Clock, color: 'text-amber-500', bg: 'bg-amber-500/10', border: 'border-amber-500/20' },
-    { label: 'Robots Online', value: loadingLive ? '...' : liveStats.activeRobots, icon: Zap, color: 'text-purple-500', bg: 'bg-purple-500/10', border: 'border-purple-500/20' },
-  ]
-
-  const [peakHoursTab, setPeakHoursTab] = useState<'weekday' | 'weekend'>('weekday')
-
-  // Chart config variables
-  const textColor = isDark ? '#e4e4e7' : '#52525b'
-
-  // Data processing for charts (combining history + 7-day forecast)
-  const lineData = useMemo(() => {
-    if (!revenueData) return []
-    const sorted = [...revenueData.trends].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
-    
-    const rows = sorted.map((t, idx) => ({
-      name: new Date(t.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-      revenue: t.revenue,
-      forecastRevenue: idx === sorted.length - 1 ? t.revenue : undefined, // Connect the line smoothly
-      orders: t.volume,
-      isForecast: false,
-    }))
-
-    if (revenueData.forecast && revenueData.forecast.length > 0) {
-      revenueData.forecast.forEach(f => {
-        rows.push({
-          name: new Date(f.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-          revenue: undefined as any,
-          forecastRevenue: f.revenue,
-          orders: f.volume,
-          isForecast: true,
-        })
-      })
+  useEffect(() => {
+    const fetchLiveOps = async () => {
+      try {
+        const outletQuery = user?.outletId ? `?outletId=${user.outletId}` : ''
+        const [ordersRes, robotsRes] = await Promise.allSettled([
+          apiClient.get(`/orders${outletQuery}`),
+          apiClient.get('/robots'),
+        ])
+        if (ordersRes.status === 'fulfilled') setOrders(ordersRes.value.data || [])
+        if (robotsRes.status === 'fulfilled') setRobots(robotsRes.value.data || [])
+      } catch (err) {
+        console.error('Failed to load live dashboard data', err)
+      }
     }
 
-    return rows
-  }, [revenueData])
+    fetchLiveOps()
 
-  const peakHoursData = useMemo(() => {
-    if (!revenueData) return []
-    const demand = revenueData.hourlyDemand?.[peakHoursTab]
-    if (demand && demand.length > 0) {
-      return demand.map(h => ({
-        hour: `${h.hour}:00`,
-        count: Number(h.avgOrders.toFixed(1)),
-        revenue: Number(h.avgRevenue.toFixed(0)),
-        label: h.label,
-        zScore: h.ordersZ,
+    const rId = user?.restaurantId
+    if (!rId) return
+    const token = localStorage.getItem('onomex_token') || localStorage.getItem('token')
+    const socket = io(SOCKET_URL, { auth: { token }, transports: ['websocket', 'polling'] })
+    const onNewOrder = (newOrder: OrderRecord) => {
+      setOrders((prev) => [newOrder, ...prev.filter((o) => o.id !== newOrder.id)])
+    }
+    const onOrderUpdate = (updatedOrder: OrderRecord) => {
+      setOrders((prev) => prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o)))
+    }
+    socket.on(`order:new:${rId}`, onNewOrder)
+    socket.on(`order:updated:${rId}`, onOrderUpdate)
+    return () => {
+      socket.off(`order:new:${rId}`, onNewOrder)
+      socket.off(`order:updated:${rId}`, onOrderUpdate)
+      socket.disconnect()
+    }
+  }, [user?.outletId, user?.restaurantId])
+
+  useEffect(() => {
+    const rId = user?.restaurantId
+    if (!rId) {
+      setLoading(false)
+      return
+    }
+    const fetchAnalytics = async () => {
+      setLoading(true)
+      const { start, end, timeframe } = getDateRange(range)
+      try {
+        const [revRes, menuRes, custRes] = await Promise.allSettled([
+          analyticsApi.getRevenueTrends(rId, start, end, timeframe),
+          analyticsApi.getMenuAnalytics(rId, start, end),
+          analyticsApi.getCustomerInsights(rId, start, end),
+        ])
+        if (revRes.status === 'fulfilled') setRevenueTrends(revRes.value)
+        if (menuRes.status === 'fulfilled') setMenuAnalytics(menuRes.value)
+        if (custRes.status === 'fulfilled') setCustomerInsights(custRes.value)
+      } catch (err) {
+        console.error('Analytics fetch error:', err)
+      } finally {
+        setLoading(false)
+      }
+    }
+    fetchAnalytics()
+  }, [user?.restaurantId, range, appliedCustom])
+
+  // KPI computations
+  const todayStr = new Date().toISOString().split('T')[0]
+  const yesterdayDate = new Date()
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1)
+  const yesterdayStr = yesterdayDate.toISOString().split('T')[0]
+
+  const todayOrders = orders.filter((o) => o.createdAt?.startsWith(todayStr) && o.status !== 'Cancelled')
+  const yesterdayOrders = orders.filter(
+    (o) => o.createdAt?.startsWith(yesterdayStr) && o.status !== 'Cancelled'
+  )
+
+  const todayRevenue = todayOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0)
+  const yesterdayRevenue = yesterdayOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0)
+
+  const growthPct =
+    yesterdayRevenue > 0
+      ? Math.round(((todayRevenue - yesterdayRevenue) / yesterdayRevenue) * 100)
+      : todayRevenue > 0
+      ? 100
+      : 0
+
+  const completedToday = todayOrders.filter((o) =>
+    ['Completed', 'Served'].includes(o.status || '')
+  ).length
+  const pendingToday = Math.max(0, todayOrders.length - completedToday)
+
+  const activeOrders = orders.filter((o) =>
+    ['Pending', 'Preparing', 'Ready', 'Assigned', 'InTransit'].includes(o.status || '')
+  )
+  const inKitchenCount = activeOrders.filter((o) =>
+    ['Pending', 'Preparing'].includes(o.status || '')
+  ).length
+  const readyCount = activeOrders.filter((o) => o.status === 'Ready').length
+  const onlineRobots = robots.filter((r) => r.status !== 'Offline').length
+
+  // Revenue bar points
+  const bars = useMemo(() => {
+    const raw = revenueTrends?.trends || []
+    if (raw.length > 0) {
+      return raw.map((pt) => ({
+        label: pt.date.length >= 10 ? pt.date.slice(5) : pt.date,
+        fullLabel: pt.date,
+        revenue: Number(pt.revenue || 0),
+        orders: Number(pt.volume || 0),
       }))
     }
-    return revenueData.peakHours.filter(h => h.count > 0).map(h => ({
-      hour: `${h.hour}:00`,
-      count: h.count,
-      label: 'normal',
+    return []
+  }, [revenueTrends])
+
+  const maxRev = useMemo(() => {
+    const m = Math.max(...bars.map((b) => b.revenue), 1000)
+    return Math.ceil(m / 1000) * 1000
+  }, [bars])
+
+  const activeBarIdx = hoverBarIdx !== null && bars[hoverBarIdx] ? hoverBarIdx : bars.length - 1
+
+  // Peak hours curve
+  const peakHours = useMemo(() => {
+    const rawPeak = revenueTrends?.peakHours || []
+    if (rawPeak.length > 0) {
+      return rawPeak.map((p) => {
+        const h = p.hour % 24
+        return {
+          hour: h,
+          label: `${h === 0 ? 12 : h > 12 ? h - 12 : h}${h >= 12 ? 'p' : 'a'}`,
+          orders: Number(p.count || 0),
+        }
+      })
+    }
+    const weekday = revenueTrends?.hourlyDemand?.weekday || []
+    if (weekday.length > 0) {
+      return weekday.map((p) => {
+        const h = p.hour % 24
+        return {
+          hour: h,
+          label: `${h === 0 ? 12 : h > 12 ? h - 12 : h}${h >= 12 ? 'p' : 'a'}`,
+          orders: Math.round(Number(p.avgOrders || 0)),
+        }
+      })
+    }
+    return Array.from({ length: 12 }, (_, idx) => {
+      const hour = (idx * 2) % 24
+      return { hour, label: `${hour === 0 ? 12 : hour > 12 ? hour - 12 : hour}${hour >= 12 ? 'p' : 'a'}`, orders: 0 }
+    })
+  }, [revenueTrends])
+
+  const peakSvg = useMemo(() => {
+    const maxOrders = Math.max(...peakHours.map((p) => p.orders), 5)
+    const pts = peakHours.map((p, i) => ({
+      x: peakHours.length > 1 ? (i / (peakHours.length - 1)) * 1000 : 500,
+      y: Math.max(24, 280 - (p.orders / maxOrders) * 235),
     }))
-  }, [revenueData, peakHoursTab])
+    return { pts, ...buildSmoothSvgPath(pts), maxOrders }
+  }, [peakHours])
 
-  const peakSummary = revenueData?.hourlyDemand?.summary?.[peakHoursTab]
+  const activePeakIdx =
+    hoverPeakIdx !== null && peakHours[hoverPeakIdx]
+      ? hoverPeakIdx
+      : peakHours.reduce((best, p, i, arr) => (p.orders > arr[best].orders ? i : best), 0)
 
-  const pieColors = ['#4ade80', '#60a5fa', '#f87171', '#c084fc', '#facc15']
-  const categoryPieData = useMemo(() => {
-    if (!menuData) return []
-    return menuData.categoryPerformance.slice(0, 5).map(cat => ({
-      name: cat.name,
-      value: cat.revenue
+  const categories = useMemo(() => {
+    const rawCats = menuAnalytics?.categoryPerformance || []
+    const totalRev = rawCats.reduce((s, c) => s + Number(c.revenue || 0), 0)
+    return rawCats.map((c) => ({
+      id: c.id,
+      name: c.name,
+      orders: Number(c.volume || 0),
+      revenue: Number(c.revenue || 0),
+      percentage: totalRev > 0 ? (Number(c.revenue || 0) / totalRev) * 100 : 0,
     }))
-  }, [menuData])
+  }, [menuAnalytics])
+  const totalCatOrders = categories.reduce((s, c) => s + c.orders, 0)
+  const topItems = (menuAnalytics?.popularItems || []).slice(0, 6).map((item) => ({
+    id: item.id,
+    name: item.name,
+    orders: Number(item.quantity || 0),
+    revenue: Number(item.revenue || 0),
+  }))
 
-  const customerPieData = [
-    { name: 'New', value: customerData?.newCustomers ?? 0 },
-    { name: 'Returning', value: customerData?.returningCustomers ?? 0 }
-  ]
-  const custColors = ['#4ade80', '#60a5fa']
+  // Customer segmentation
+  const newCnt = Number(customerInsights?.newCustomers || 0)
+  const retCnt = Number(customerInsights?.returningCustomers || 0)
+  const regCnt = (customerInsights?.topSpenders || []).filter((s) => s.orderCount >= 5).length
+  const segTotal = newCnt + retCnt + regCnt
+  const newPct = segTotal > 0 ? Math.round((newCnt / segTotal) * 100) : 45
+  const retPct = segTotal > 0 ? Math.round((retCnt / segTotal) * 100) : 35
+  const regPct = segTotal > 0 ? Math.max(0, 100 - newPct - retPct) : 20
+  const spenders = (customerInsights?.topSpenders || []).slice(0, 5)
 
   return (
-    <div className="p-8 bg-zinc-50 dark:bg-zinc-950 min-h-full transition-colors duration-300">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">Dashboard & Analytics</h1>
-        <p className="text-zinc-500 mt-1 text-sm">Live overview of your restaurant operations and historical analytics.</p>
-      </div>
+    <div>
+      {/* 4 KPI Cards */}
+      <div className="g4 kd" style={{ marginBottom: 16 }}>
+        <div className="card">
+          <div className="sh">
+            <span className="ti" style={{ '--c': '#5a9a14' } as CSSProperties}>
+              <KpiCustomIcon title="Today's Revenue" fallback="cash" />
+            </span>
+            <span>Today&apos;s Revenue</span>
+          </div>
+          <div className="sv">₹{Math.round(todayRevenue).toLocaleString('en-IN')}</div>
+          <div className="sd">
+            <span className={growthPct >= 0 ? 'up' : 'dn'}>
+              {growthPct >= 0 ? '▲' : '▼'} {Math.abs(growthPct)}%
+            </span>
+            <span>vs yesterday</span>
+          </div>
+        </div>
 
-      {/* Live Stats */}
-      <h2 className="text-lg font-bold mb-4 text-zinc-900 dark:text-zinc-200">Live Status</h2>
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5 mb-10">
-        {liveCards.map((card) => {
-          const Icon = card.icon
-          return (
-            <div key={card.label} className={`bg-white dark:bg-zinc-900 border ${card.border} rounded-2xl p-6 flex flex-col gap-4 transition-colors duration-300 shadow-sm`}>
-              <div className={`w-10 h-10 rounded-xl ${card.bg} flex items-center justify-center`}>
-                <Icon size={20} className={card.color} />
-              </div>
-              <div>
-                <p className="text-zinc-500 text-sm font-medium">{card.label}</p>
-                <p className={`text-3xl font-bold mt-1 ${card.color}`}>{card.value}</p>
-              </div>
-            </div>
-          )
-        })}
-      </div>
+        <div className="card">
+          <div className="sh">
+            <span className="ti" style={{ '--c': '#2f8fd0' } as CSSProperties}>
+              <KpiCustomIcon title="Today's Orders" fallback="orders" />
+            </span>
+            <span>Today&apos;s Orders</span>
+          </div>
+          <div className="sv">{todayOrders.length}</div>
+          <div className="sd">
+            <span className="up">{completedToday} done</span>
+            <span>· {pendingToday} pending</span>
+          </div>
+        </div>
 
-      <div className="flex items-center justify-between mb-6">
-        <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-200">Historical Analytics</h2>
+        <div className="card">
+          <div className="sh">
+            <span className="ti" style={{ '--c': '#f06a1d' } as CSSProperties}>
+              <KpiCustomIcon title="Active Orders" fallback="pos" />
+            </span>
+            <span>Active Orders</span>
+          </div>
+          <div className="sv">{activeOrders.length}</div>
+          <div className="sd">
+            <span>{inKitchenCount} kitchen · {readyCount} ready</span>
+          </div>
+        </div>
 
-        <div className="flex items-center gap-2">
-          {CHIPS.map(chip => (
-            <button
-              key={chip.value}
-              onClick={() => {
-                setSelectedTimeframe(chip.value)
-                if (chip.value !== 'custom') { setAppliedStart(''); setAppliedEnd(''); }
-              }}
-              className={`px-4 py-2 rounded-full text-sm font-medium transition-colors ${
-                selectedTimeframe === chip.value 
-                  ? 'bg-accent text-white shadow-md' 
-                  : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800'
-              }`}
-            >
-              {chip.label}
-            </button>
-          ))}
+        <div className="card">
+          <div className="sh">
+            <span className="ti" style={{ '--c': '#7c4dff' } as CSSProperties}>
+              <KpiCustomIcon title="Robots Online" fallback="bot" />
+            </span>
+            <span>Robots Online</span>
+          </div>
+          <div className="sv">
+            {onlineRobots}
+            <small style={{ fontSize: 18, color: 'var(--mu)', fontWeight: 500 }}>
+              /{robots.length}
+            </small>
+          </div>
+          <div className="sd">
+            <span className="up">{robots.length > 0 ? 'All operational' : 'Standard floor'}</span>
+          </div>
         </div>
       </div>
 
-      {/* Custom Date Selector */}
-      {selectedTimeframe === 'custom' && (
-        <div className="flex items-end gap-4 mb-8 bg-white dark:bg-zinc-900 p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 shadow-sm transition-colors duration-300">
+      {/* Revenue Trends Card */}
+      <div className="card">
+        <div className="bar">
           <div>
-            <label className="block text-xs font-semibold text-zinc-500 uppercase tracking-widest mb-1">From</label>
-            <input 
-              type="text" 
-              placeholder="YYYY-MM-DD" 
-              value={customStart}
-              onChange={(e) => setCustomStart(e.target.value)}
-              className="px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg text-sm text-zinc-900 dark:text-white outline-none focus:border-accent"
-            />
+            <h3>
+              Revenue Trends <small>{loading ? 'Updating...' : 'Overview'}</small>
+            </h3>
           </div>
-          <div>
-            <label className="block text-xs font-semibold text-zinc-500 uppercase tracking-widest mb-1">To</label>
-            <input 
-              type="text" 
-              placeholder="YYYY-MM-DD" 
-              value={customEnd}
-              onChange={(e) => setCustomEnd(e.target.value)}
-              className="px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg text-sm text-zinc-900 dark:text-white outline-none focus:border-accent"
-            />
-          </div>
-          <button 
-            onClick={handleApplyCustom} 
-            className="px-4 py-2 bg-accent text-white font-medium rounded-lg hover:opacity-90"
-          >
-            Apply
-          </button>
-        </div>
-      )}
-
-      {loadingAnalytics ? (
-        <div className="flex flex-col items-center justify-center p-20 text-zinc-500">
-          <Loader2 className="w-8 h-8 animate-spin text-accent mb-4" />
-          <p>Loading analytics data...</p>
-        </div>
-      ) : !revenueData || !menuData || !customerData ? (
-        <div className="p-10 text-center text-zinc-500 bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 shadow-sm">
-          No data available for the selected period.
-        </div>
-      ) : (
-        <div className="space-y-6">
-          {/* Main Chart: Revenue Trends + AI Forecast */}
-          <div className="bg-white dark:bg-zinc-900 p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm transition-colors duration-300">
-            <div className="flex items-center justify-between mb-6">
-              <div>
-                <h3 className="text-lg font-bold text-zinc-900 dark:text-white flex items-center gap-2">
-                  Revenue Trends & 7-Day AI Demand Forecast
-                </h3>
-                <p className="text-zinc-500 text-sm">{activeSubLabel} • Solid line = Actuals, Dashed = Forecast</p>
-              </div>
-              <div className="flex items-center gap-4 text-xs font-semibold">
-                <span className="flex items-center gap-1.5 text-accent">
-                  <span className="w-3 h-0.5 bg-accent" /> Actual Revenue
-                </span>
-                <span className="flex items-center gap-1.5 text-amber-500">
-                  <span className="w-3 h-0.5 border-t-2 border-dashed border-amber-500" /> 7-Day Projection
-                </span>
-              </div>
+          <div className="tr hx">
+            <div className="tabs">
+              {(['today', 'week', 'month', 'quarter', 'year'] as RangeKey[]).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={range === k ? 'on' : ''}
+                  onClick={() => {
+                    setRange(k)
+                    setCustomOpen(false)
+                    setHoverBarIdx(null)
+                  }}
+                >
+                  {k.charAt(0).toUpperCase() + k.slice(1)}
+                </button>
+              ))}
             </div>
-
-            {lineData.length > 0 ? (
-              <div className="h-72 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={lineData} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
-                    <Line
-                      type="monotone"
-                      dataKey="revenue"
-                      stroke="#a3e635"
-                      strokeWidth={3}
-                      dot={{ r: 3, fill: '#a3e635', strokeWidth: 0 }}
-                      activeDot={{ r: 6 }}
-                      name="Actual Revenue"
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="forecastRevenue"
-                      stroke="#f59e0b"
-                      strokeWidth={2.5}
-                      strokeDasharray="4 4"
-                      dot={{ r: 3, fill: '#f59e0b' }}
-                      name="Forecasted Revenue"
-                    />
-                    <XAxis dataKey="name" stroke={textColor} fontSize={12} tickLine={false} axisLine={false} dy={10} />
-                    <YAxis stroke={textColor} fontSize={12} tickLine={false} axisLine={false} dx={-10} tickFormatter={(value) => `₹${value}`} />
-                    <Tooltip 
-                      contentStyle={{ backgroundColor: isDark ? '#18181b' : '#fff', borderColor: isDark ? '#27272a' : '#e4e4e7', borderRadius: '12px' }}
-                      itemStyle={{ color: isDark ? '#fff' : '#000' }}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            ) : (
-              <div className="h-72 flex items-center justify-center text-zinc-500 italic">No trend data available</div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Peak Hours (Weekday vs Weekend Z-Score Curve) */}
-            <div className="bg-white dark:bg-zinc-900 p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm transition-colors duration-300 flex flex-col">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h3 className="text-lg font-bold text-zinc-900 dark:text-white">Peak Demand Hours</h3>
-                  <p className="text-zinc-500 text-xs mt-0.5">Z-score hourly classification (Red = Peak, Sky = Slow)</p>
-                </div>
-                <div className="flex rounded-lg bg-zinc-100 dark:bg-zinc-800 p-0.5 text-xs font-semibold">
+            <div className="dd">
+              <button
+                type="button"
+                className={`btn o ${range === 'custom' ? 'on' : ''}`}
+                onClick={() => setCustomOpen((o) => !o)}
+              >
+                <PosIcon name="day" size={16} />
+                <span>Custom</span>
+              </button>
+              {customOpen && (
+                <div className="dm" style={{ padding: 14, minWidth: 240 }}>
+                  <div style={{ marginBottom: 8, fontWeight: 600 }}>Select Date Range</div>
+                  <label style={{ display: 'block', fontSize: 12, color: 'var(--mu)', marginBottom: 4 }}>
+                    From
+                  </label>
+                  <input
+                    type="date"
+                    value={customStart}
+                    onChange={(e) => setCustomStart(e.target.value)}
+                    style={{ width: '100%', padding: 8, marginBottom: 10 }}
+                  />
+                  <label style={{ display: 'block', fontSize: 12, color: 'var(--mu)', marginBottom: 4 }}>
+                    To
+                  </label>
+                  <input
+                    type="date"
+                    value={customEnd}
+                    onChange={(e) => setCustomEnd(e.target.value)}
+                    style={{ width: '100%', padding: 8, marginBottom: 12 }}
+                  />
                   <button
-                    onClick={() => setPeakHoursTab('weekday')}
-                    className={`px-3 py-1 rounded-md transition-colors ${
-                      peakHoursTab === 'weekday' ? 'bg-white dark:bg-zinc-900 text-accent shadow-sm' : 'text-zinc-500'
-                    }`}
+                    type="button"
+                    className="btn"
+                    style={{ width: '100%' }}
+                    onClick={() => {
+                      setAppliedCustom({ start: customStart, end: customEnd })
+                      setRange('custom')
+                      setCustomOpen(false)
+                    }}
                   >
-                    Weekday
-                  </button>
-                  <button
-                    onClick={() => setPeakHoursTab('weekend')}
-                    className={`px-3 py-1 rounded-md transition-colors ${
-                      peakHoursTab === 'weekend' ? 'bg-white dark:bg-zinc-900 text-accent shadow-sm' : 'text-zinc-500'
-                    }`}
-                  >
-                    Weekend
+                    Apply Range
                   </button>
                 </div>
-              </div>
-
-              {peakSummary && (
-                <div className="flex gap-2 mb-3 text-[11px] font-semibold flex-wrap">
-                  <span className="px-2.5 py-1 rounded-lg bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
-                    🔥 Peak Hours: {peakSummary.peakHours.length > 0 ? peakSummary.peakHours.map(h => `${h}:00`).join(', ') : 'None'}
-                  </span>
-                  <span className="px-2.5 py-1 rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
-                    💤 Slow Hours: {peakSummary.slowHours.length > 0 ? peakSummary.slowHours.map(h => `${h}:00`).join(', ') : 'None'}
-                  </span>
-                </div>
-              )}
-
-              {peakHoursData.length > 0 ? (
-                <div className="h-60 flex-1">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={peakHoursData}>
-                      <XAxis dataKey="hour" stroke={textColor} fontSize={10} tickLine={false} axisLine={false} dy={5} />
-                      <Tooltip
-                        cursor={{ fill: 'rgba(163, 230, 53, 0.1)' }}
-                        contentStyle={{ backgroundColor: isDark ? '#18181b' : '#fff', borderColor: isDark ? '#27272a' : '#e4e4e7', borderRadius: '12px' }}
-                      />
-                      <Bar
-                        dataKey="count"
-                        radius={[4, 4, 0, 0]}
-                        name="Avg Orders"
-                        fill="#a3e635"
-                      >
-                        {peakHoursData.map((entry, index) => (
-                          <Cell
-                            key={`cell-${index}`}
-                            fill={
-                              entry.label === 'peak'
-                                ? '#f97316'
-                                : entry.label === 'slow'
-                                ? '#38bdf8'
-                                : '#a3e635'
-                            }
-                          />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              ) : (
-                <div className="h-60 flex items-center justify-center text-zinc-500 italic flex-1">No peak hours data available</div>
               )}
             </div>
+          </div>
+        </div>
 
-            {/* Top Selling Items */}
-            <div className="bg-white dark:bg-zinc-900 p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm transition-colors duration-300">
-              <div className="mb-4">
-                <h3 className="text-lg font-bold text-zinc-900 dark:text-white">Top Selling Items</h3>
-                <p className="text-zinc-500 text-sm">{activeSubLabel}</p>
-              </div>
-              <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                {menuData.popularItems.slice(0, 5).map(item => {
-                  let badgeBg = 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400'
-                  if (item.type === 'Star') badgeBg = 'bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400'
-                  if (item.type === 'Plowhorse') badgeBg = 'bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-400'
-                  if (item.type === 'Puzzle') badgeBg = 'bg-purple-100 text-purple-700 dark:bg-purple-500/20 dark:text-purple-400'
-                  if (item.type === 'Dog') badgeBg = 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400'
+        {bars.length === 0 ? (
+          <div className="empty" style={{ margin: '12px 0' }}>
+            {loading ? 'Loading revenue data...' : 'No revenue trend data recorded for this period.'}
+          </div>
+        ) : (
+          <div className="rv">
+            <div className="plot">
+              {[1, 0.75, 0.5, 0.25, 0].map((ratio, idx) => (
+                <div
+                  key={idx}
+                  className="gl"
+                  style={{ top: `${(1 - ratio) * 100}%` }}
+                >
+                  <span>₹{fmtCompact(maxRev * ratio)}</span>
+                </div>
+              ))}
 
+              <div className="cols">
+                {bars.map((b, i) => {
+                  const pct = Math.max(2, Math.round((b.revenue / maxRev) * 100))
+                  const isActive = i === activeBarIdx
                   return (
-                    <div key={item.id} className="py-3 flex items-center justify-between">
-                      <div>
-                        <p className="font-semibold text-zinc-900 dark:text-white">{item.name}</p>
-                        <p className="text-sm text-zinc-500">{item.quantity} sold • ₹{item.revenue}</p>
-                      </div>
-                      <span className={`px-2 py-1 rounded-md text-xs font-bold ${badgeBg}`}>
-                        {item.type}
-                      </span>
+                    <div
+                      key={b.fullLabel + i}
+                      className="cc"
+                      onMouseEnter={() => setHoverBarIdx(i)}
+                      onClick={() => setHoverBarIdx(i)}
+                    >
+                      <i className={isActive ? 'on' : ''} style={{ height: `${pct}%` }} />
                     </div>
                   )
                 })}
-                {menuData.popularItems.length === 0 && (
-                  <p className="py-4 text-center text-zinc-500 italic">No items sold.</p>
-                )}
               </div>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-             {/* Category Breakdown */}
-            <div className="bg-white dark:bg-zinc-900 p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm transition-colors duration-300">
-              <div className="mb-2">
-                <h3 className="text-lg font-bold text-zinc-900 dark:text-white">Category Breakdown</h3>
-                <p className="text-zinc-500 text-sm">Revenue by category</p>
-              </div>
-              {categoryPieData.length > 0 ? (
-                <div className="h-64 flex items-center">
-                  <div className="flex-1 h-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie data={categoryPieData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={60} outerRadius={80} stroke="none">
-                          {categoryPieData.map((_, index) => <Cell key={`cell-${index}`} fill={pieColors[index % pieColors.length]} />)}
-                        </Pie>
-                        <Tooltip contentStyle={{ backgroundColor: isDark ? '#18181b' : '#fff', borderColor: isDark ? '#27272a' : '#e4e4e7', borderRadius: '12px' }} />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  </div>
-                  <div className="w-1/3 flex flex-col gap-2">
-                    {categoryPieData.map((d, i) => (
-                      <div key={d.name} className="flex items-center gap-2">
-                        <span className="w-3 h-3 rounded-full" style={{ backgroundColor: pieColors[i % pieColors.length] }} />
-                        <span className="text-sm text-zinc-600 dark:text-zinc-300 truncate font-medium">{d.name}</span>
-                      </div>
-                    ))}
-                  </div>
+              {bars[activeBarIdx] && (
+                <div
+                  className="tp"
+                  style={{
+                    left: `${Math.min(88, Math.max(12, ((activeBarIdx + 0.5) / bars.length) * 100))}%`,
+                    top: 10,
+                  }}
+                >
+                  <div>{bars[activeBarIdx].fullLabel}</div>
+                  <b>₹{Math.round(bars[activeBarIdx].revenue).toLocaleString('en-IN')}</b>
+                  <div style={{ color: 'var(--mu)' }}>{bars[activeBarIdx].orders} orders</div>
                 </div>
-              ) : (
-                <div className="h-64 flex items-center justify-center text-zinc-500 italic">No category data</div>
               )}
             </div>
-
-            {/* Customer Insights & Top Spenders */}
-            <div className="bg-white dark:bg-zinc-900 p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm transition-colors duration-300">
-              <div className="mb-2">
-                <h3 className="text-lg font-bold text-zinc-900 dark:text-white">Customer Insights</h3>
-                <p className="text-zinc-500 text-sm">New vs Returning</p>
-              </div>
-              <div className="h-40 flex items-center">
-                {(customerData.newCustomers > 0 || customerData.returningCustomers > 0) ? (
-                  <>
-                    <div className="flex-1 h-full">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie data={customerPieData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={40} outerRadius={60} stroke="none">
-                            {customerPieData.map(c => <Cell key={c.name} fill={c.name === 'New' ? custColors[0] : custColors[1]} />)}
-                          </Pie>
-                          <Tooltip contentStyle={{ backgroundColor: isDark ? '#18181b' : '#fff', borderColor: isDark ? '#27272a' : '#e4e4e7', borderRadius: '12px' }} />
-                        </PieChart>
-                      </ResponsiveContainer>
-                    </div>
-                    <div className="w-1/3 flex flex-col gap-3">
-                      <div className="flex items-center gap-2">
-                        <span className="w-3 h-3 rounded-full" style={{ backgroundColor: custColors[0] }} />
-                        <span className="text-sm text-zinc-600 dark:text-zinc-300 font-medium">New</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="w-3 h-3 rounded-full" style={{ backgroundColor: custColors[1] }} />
-                        <span className="text-sm text-zinc-600 dark:text-zinc-300 font-medium">Returning</span>
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex w-full items-center justify-center text-zinc-500 italic h-full">No customer data</div>
-                )}
-              </div>
-              
-              <div className="mt-4 border-t border-zinc-200 dark:border-zinc-800 pt-4">
-                <h4 className="font-bold text-sm text-zinc-900 dark:text-white uppercase tracking-wider mb-3">Top Spenders</h4>
-                <div className="space-y-3 max-h-[140px] overflow-auto pr-2">
-                  {customerData.topSpenders.slice(0, 3).map((cust, idx) => (
-                    <div key={cust.id} className="flex items-center justify-between">
-                      <div>
-                        <p className="font-medium text-sm text-zinc-900 dark:text-white">{idx + 1}. {cust.name}</p>
-                        <p className="text-xs text-zinc-500">{cust.orderCount} orders</p>
-                      </div>
-                      <p className="font-bold text-sm text-green-600 dark:text-green-400">₹{cust.totalSpent.toFixed(0)}</p>
-                    </div>
-                  ))}
-                  {customerData.topSpenders.length === 0 && (
-                    <p className="text-xs text-zinc-500 italic">No top spenders yet.</p>
-                  )}
-                </div>
-              </div>
+            <div className="xl">
+              {bars.map((b, i) => {
+                const skip = bars.length > 14 && i % Math.ceil(bars.length / 8) !== 0 && i !== bars.length - 1
+                return (
+                  <span key={i} className={skip ? 'h' : ''}>
+                    {skip ? '' : b.label}
+                  </span>
+                )
+              })}
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
+      {/* Peak Hours & Category Breakdown */}
+      <div className="row rd">
+        <div className="card w2">
+          <div className="bar">
+            <div>
+              <h3>
+                Peak Hours <small>Hourly order distribution</small>
+              </h3>
+            </div>
+          </div>
+          <div className="pk">
+            <svg viewBox="0 0 1000 300" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="pkGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#2f8fd0" stopOpacity="0.28" />
+                  <stop offset="100%" stopColor="#2f8fd0" stopOpacity="0.01" />
+                </linearGradient>
+              </defs>
+              <path d={peakSvg.area} fill="url(#pkGrad)" />
+              <path d={peakSvg.line} fill="none" stroke="var(--bl)" strokeWidth="3.5" />
+            </svg>
+
+            {peakHours.map((p, i) => {
+              const leftPct = peakHours.length > 1 ? (i / (peakHours.length - 1)) * 100 : 50
+              return (
+                <div
+                  key={p.hour}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    bottom: 0,
+                    left: `${Math.max(0, leftPct - 4)}%`,
+                    width: `${Math.max(6, 100 / Math.max(peakHours.length, 1))}%`,
+                    cursor: 'pointer',
+                  }}
+                  onMouseEnter={() => setHoverPeakIdx(i)}
+                  onClick={() => setHoverPeakIdx(i)}
+                />
+              )
+            })}
+
+            {peakSvg.pts[activePeakIdx] && (
+              <>
+                <div
+                  className="v"
+                  style={{ left: `${peakSvg.pts[activePeakIdx].x / 10}%` }}
+                />
+                <div
+                  className="pkd"
+                  style={{
+                    left: `${peakSvg.pts[activePeakIdx].x / 10}%`,
+                    top: `${(peakSvg.pts[activePeakIdx].y / 300) * 100}%`,
+                  }}
+                >
+                  <b>
+                    {peakHours[activePeakIdx].orders} ({peakHours[activePeakIdx].label})
+                  </b>
+                </div>
+              </>
+            )}
+          </div>
+          <div className="xl2">
+            {peakHours.map((p, i) => {
+              const leftPct = peakHours.length > 1 ? (i / (peakHours.length - 1)) * 100 : 50
+              const hide = peakHours.length > 8 && i % 2 !== 0
+              return (
+                <span key={p.hour} className={hide ? 'h' : ''} style={{ left: `${leftPct}%` }}>
+                  {p.label}
+                </span>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="bar">
+            <div>
+              <h3>
+                Category Breakdown <small>{totalCatOrders} items</small>
+              </h3>
+            </div>
+            <div className="vt">
+              <button
+                type="button"
+                className={catView === 'bubble' ? 'on' : ''}
+                onClick={() => setCatView('bubble')}
+                title="Bubble view"
+              >
+                <PosIcon name="bubbles" size={16} />
+              </button>
+              <button
+                type="button"
+                className={catView === 'list' ? 'on' : ''}
+                onClick={() => setCatView('list')}
+                title="List view"
+              >
+                <PosIcon name="listb" size={16} />
+              </button>
+            </div>
+          </div>
+
+          {categories.length === 0 ? (
+            <div className="empty">No category breakdown data yet.</div>
+          ) : catView === 'bubble' ? (
+            <div className="bb2">
+              {categories.slice(0, 6).map((cat, idx) => {
+                const pct = Math.max(8, Math.round(cat.percentage || 0))
+                const size = Math.min(148, Math.max(78, 66 + pct * 1.4))
+                const color = CAT_COLORS[idx % CAT_COLORS.length]
+                return (
+                  <div
+                    key={cat.name}
+                    style={{ '--c': color, '--s': size } as CSSProperties}
+                    title={`${cat.name}: ₹${Math.round(cat.revenue).toLocaleString('en-IN')}`}
+                  >
+                    <b>{pct}%</b>
+                    <span>{cat.name}</span>
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="cl cs">
+              {categories.map((cat, idx) => {
+                const color = CAT_COLORS[idx % CAT_COLORS.length]
+                return (
+                  <div key={cat.name} className="cgr">
+                    <div className="cgi" style={{ color }}>
+                      <PosIcon name={CAT_ICONS[idx % CAT_ICONS.length]} size={22} />
+                    </div>
+                    <div className="cgn">
+                      <b>{cat.name}</b>
+                      <small>{cat.orders} orders</small>
+                    </div>
+                    <div className="cga">
+                      <b>{Math.round(cat.percentage)}%</b>
+                      <small>₹{Math.round(cat.revenue).toLocaleString('en-IN')}</small>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Top Selling Items & Customer Insight */}
+      <div className="row">
+        <div className="card">
+          <div className="bar">
+            <h3>
+              Top Selling Items <small>Best performers</small>
+            </h3>
+          </div>
+          {topItems.length === 0 ? (
+            <div className="empty">No menu item sales recorded for this period.</div>
+          ) : (
+            <div>
+              {topItems.map((item, idx) => (
+                <div key={item.id || item.name + idx} className="li">
+                  <div className="em">🍽️</div>
+                  <div>
+                    <b>{item.name}</b>
+                    <small>{item.orders} sold</small>
+                  </div>
+                  <b>₹{Math.round(item.revenue).toLocaleString('en-IN')}</b>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="card">
+          <div className="bar">
+            <h3>
+              Customer Insight <small>Retention &amp; top spenders</small>
+            </h3>
+          </div>
+
+          <div className="seg">
+            <div style={{ width: `${newPct}%`, background: 'var(--pr)', color: '#fff' }}>
+              {newPct > 12 ? `${newPct}%` : ''}
+            </div>
+            <div style={{ width: `${retPct}%`, background: 'var(--bl)', color: '#fff' }}>
+              {retPct > 12 ? `${retPct}%` : ''}
+            </div>
+            <div style={{ width: `${regPct}%`, background: 'var(--or)', color: '#fff' }}>
+              {regPct > 12 ? `${regPct}%` : ''}
+            </div>
+          </div>
+
+          <div className="sp" style={{ flexWrap: 'wrap', gap: 14, marginBottom: 16 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+              <HexBadge color="#5a9a14" /> New ({newPct}%)
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+              <HexBadge color="#2f8fd0" /> Returning ({retPct}%)
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+              <HexBadge color="#f06a1d" /> Regular ({regPct}%)
+            </span>
+          </div>
+
+          {spenders.length === 0 ? (
+            <div className="empty">No customer spend data available yet.</div>
+          ) : (
+            <div>
+              {spenders.map((c, idx) => {
+                const initials = (c.name || 'GU')
+                  .split(' ')
+                  .map((w) => w[0])
+                  .join('')
+                  .slice(0, 2)
+                  .toUpperCase()
+                return (
+                  <div key={c.id || c.phone || idx} className="li">
+                    <div className="av" style={{ marginRight: 0 }}>
+                      {initials || 'GU'}
+                    </div>
+                    <div>
+                      <b>{c.name || c.phone || 'Guest'}</b>
+                      <small>
+                        {c.orderCount || 1} visits
+                      </small>
+                    </div>
+                    <b>₹{Math.round(c.totalSpent || 0).toLocaleString('en-IN')}</b>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   )
 }

@@ -1,164 +1,331 @@
-import { useState, useEffect } from 'react';
-import { useAuth } from '../contexts/AuthContext';
-import { apiClient } from '../api/apiClient';
-import * as XLSX from 'xlsx';
+import { useEffect, useMemo, useState } from 'react'
+import * as XLSX from 'xlsx'
+import toast from 'react-hot-toast'
+import { apiClient } from '../api/apiClient'
+import { useAuth } from '../contexts/AuthContext'
+import { HexBadge, PosIcon } from '../components/PosIcons'
 
-type Customer = {
-    id: string;
-    name: string;
-    phone: string;
-    createdAt: string;
-};
+interface CustomerRecord {
+  id: string
+  name?: string
+  phone?: string
+  email?: string
+  visitCount?: number
+  ordersCount?: number
+  totalSpent?: number
+  createdAt?: string
+  lastVisitAt?: string
+}
+
+type CustTab = 'all' | 'today' | 'week'
 
 export default function CustomersPage() {
-    const { user } = useAuth();
-    const [customers, setCustomers] = useState<Customer[]>([]);
-    const [searchTerm, setSearchTerm] = useState('');
-    const [loading, setLoading] = useState(true);
+  const { user } = useAuth()
+  const [customers, setCustomers] = useState<CustomerRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [tab, setTab] = useState<CustTab>('all')
+  const [search, setSearch] = useState('')
+  const [exportOpen, setExportOpen] = useState(false)
+  const [sortAsc, setSortAsc] = useState(false)
+  const [page, setPage] = useState(1)
+  const pageSize = 10
 
-    const filteredCustomers = customers.filter(c => 
-        (c.name?.toLowerCase() || '').includes(searchTerm.toLowerCase()) || 
-        c.phone.includes(searchTerm)
-    );
+  useEffect(() => {
+    const load = async () => {
+      setLoading(true)
+      try {
+        const res = await apiClient.get('/customers', {
+          params: { restaurantId: user?.restaurantId, outletId: user?.outletId },
+        })
+        setCustomers(res.data || [])
+      } catch (err) {
+        console.error('CRM load error', err)
+        toast.error('Failed to load customers')
+      } finally {
+        setLoading(false)
+      }
+    }
+    load()
+  }, [user?.restaurantId, user?.outletId])
 
-    const totalCustomers = customers.length;
-    const newToday = customers.filter(c => 
-        new Date(c.createdAt).toDateString() === new Date().toDateString()
-    ).length;
+  const todayStr = new Date().toISOString().split('T')[0]
+  const weekAgo = useMemo(() => {
+    const d = new Date()
+    d.setDate(d.getDate() - 7)
+    return d.getTime()
+  }, [])
 
-    const fetchCustomers = async () => {
-        try {
-            const { data } = await apiClient.get('/customers');
-            setCustomers(data);
-        } catch (e) {
-            console.error("Failed to fetch customers", e);
-        } finally {
-            setLoading(false);
-        }
-    };
+  const todayCount = useMemo(
+    () => customers.filter((c) => c.createdAt?.startsWith(todayStr)).length,
+    [customers, todayStr]
+  )
 
-    useEffect(() => {
-        fetchCustomers();
-    }, [user]);
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    const list = customers.filter((c) => {
+      if (tab === 'today' && !c.createdAt?.startsWith(todayStr)) return false
+      if (tab === 'week') {
+        const ts = c.createdAt ? new Date(c.createdAt).getTime() : 0
+        if (ts < weekAgo) return false
+      }
+      if (q) {
+        return (
+          (c.name || '').toLowerCase().includes(q) ||
+          (c.phone || '').toLowerCase().includes(q) ||
+          (c.email || '').toLowerCase().includes(q)
+        )
+      }
+      return true
+    })
+    return [...list].sort((a, b) => {
+      const av = Number(a.totalSpent || 0)
+      const bv = Number(b.totalSpent || 0)
+      return sortAsc ? av - bv : bv - av
+    })
+  }, [customers, tab, search, todayStr, weekAgo, sortAsc])
 
-    const handleExportCSV = () => {
-        if (customers.length === 0) return alert('No data to export');
-        
-        const worksheetData = customers.map(c => ({
-            'Customer ID': c.id,
-            'Name': c.name,
-            'Phone Number': c.phone,
-            'Added On': new Date(c.createdAt).toLocaleDateString(),
-        }));
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const paged = filtered.slice((page - 1) * pageSize, page * pageSize)
 
-        const ws = XLSX.utils.json_to_sheet(worksheetData);
-        const csv = XLSX.utils.sheet_to_csv(ws);
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = "Customer_Data_Pool.csv";
-        link.click();
-    };
+  const exportCsv = () => {
+    const header = ['Name', 'Phone', 'Email', 'Visits', 'TotalSpent', 'Joined']
+    const lines = [
+      header.join(','),
+      ...filtered.map((c) =>
+        [
+          `"${(c.name || 'Guest').replace(/"/g, '""')}"`,
+          `"${c.phone || ''}"`,
+          `"${c.email || ''}"`,
+          c.visitCount ?? c.ordersCount ?? 1,
+          Math.round(Number(c.totalSpent || 0)),
+          c.createdAt ? c.createdAt.split('T')[0] : '',
+        ].join(',')
+      ),
+    ]
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `onomex-customers-${todayStr}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+    setExportOpen(false)
+    toast.success('Exported CSV')
+  }
 
-    const handleExportExcel = () => {
-        if (customers.length === 0) return alert('No data to export');
-        
-        const worksheetData = customers.map(c => ({
-            'Customer ID': c.id,
-            'Name': c.name,
-            'Phone Number': c.phone,
-            'Added On': new Date(c.createdAt).toLocaleDateString(),
-        }));
+  const exportExcel = () => {
+    const rows = filtered.map((c) => ({
+      Name: c.name || 'Guest',
+      Phone: c.phone || '',
+      Email: c.email || '',
+      Visits: c.visitCount ?? c.ordersCount ?? 1,
+      TotalSpent: Math.round(Number(c.totalSpent || 0)),
+      Joined: c.createdAt ? c.createdAt.split('T')[0] : '',
+    }))
+    const ws = XLSX.utils.json_to_sheet(rows)
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, 'Customers')
+    XLSX.writeFile(wb, `onomex-customers-${todayStr}.xlsx`)
+    setExportOpen(false)
+    toast.success('Exported Excel')
+  }
 
-        const ws = XLSX.utils.json_to_sheet(worksheetData);
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, "Customers");
-        XLSX.writeFile(wb, "Customer_Data_Pool.xlsx");
-    };
-
-    return (
-        <div className="flex-1 flex flex-col pt-6 px-8 h-full overflow-hidden bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-white transition-colors duration-300">
-            <div className="flex justify-between items-center mb-8">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">CRM & Customers</h1>
-                    <p className="text-zinc-400 text-sm mt-1">Manage and export your customer pool for marketing.</p>
-                </div>
-                <div className="flex gap-3">
-                    <button 
-                        onClick={handleExportCSV}
-                        className="text-sm px-4 py-2 bg-zinc-200 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-300 font-semibold rounded-lg hover:bg-zinc-300 dark:hover:bg-zinc-700 transition-colors border border-zinc-300 dark:border-zinc-700 shadow-sm"
-                    >
-                        Export CSV
-                    </button>
-                    <button 
-                        onClick={handleExportExcel}
-                        className="text-sm px-4 py-2 bg-accent text-zinc-900 font-bold rounded-lg hover:bg-lime-400 transition-colors shadow-sm"
-                    >
-                        Export Excel
-                    </button>
-                </div>
-            </div>
-
-            {/* KPI Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
-                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-6 rounded-2xl shadow-sm">
-                    <p className="text-xs font-bold text-zinc-500 uppercase tracking-widest mb-1">Total Customer Pool</p>
-                    <p className="text-3xl font-black text-zinc-900 dark:text-white">{totalCustomers}</p>
-                </div>
-                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-6 rounded-2xl shadow-sm">
-                    <p className="text-xs font-bold text-zinc-500 uppercase tracking-widest mb-1">New Signups (Today)</p>
-                    <p className="text-3xl font-black text-emerald-500">{newToday}</p>
-                </div>
-                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-6 rounded-2xl shadow-sm flex flex-col justify-center">
-                    <div className="relative">
-                        <input 
-                            type="text" 
-                            placeholder="Search by name or phone..." 
-                            value={searchTerm}
-                            onChange={(e) => setSearchTerm(e.target.value)}
-                            className="w-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl px-4 py-3 text-sm focus:border-accent outline-none transition-all"
-                        />
-                        <div className="absolute right-3 top-3 text-zinc-400">
-                            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto pr-2 pb-8">
-                {loading ? (
-                    <div className="flex items-center justify-center p-12 text-zinc-500">Loading customers...</div>
-                ) : customers.length === 0 ? (
-                    <div className="flex items-center justify-center p-12 text-zinc-500">No customers found.</div>
-                ) : (
-                    <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-sm overflow-hidden">
-                        <table className="w-full text-left">
-                            <thead className="bg-zinc-100 dark:bg-zinc-950/50 border-b border-zinc-200 dark:border-zinc-800 text-xs uppercase tracking-wider text-zinc-500 font-semibold">
-                                <tr>
-                                    <th className="px-6 py-4">Name</th>
-                                    <th className="px-6 py-4">Phone Number</th>
-                                    <th className="px-6 py-4">Added On</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                                {filteredCustomers.map(c => (
-                                    <tr key={c.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-900/50 transition-colors">
-                                        <td className="px-6 py-4 font-medium text-zinc-900 dark:text-zinc-100">
-                                            {c.name || 'Anonymous'}
-                                        </td>
-                                        <td className="px-6 py-4 text-zinc-600 dark:text-zinc-400">
-                                            <span className="font-mono">{c.phone}</span>
-                                        </td>
-                                        <td className="px-6 py-4 text-zinc-600 dark:text-zinc-400">
-                                            {new Date(c.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
-                )}
-            </div>
+  return (
+    <div className="pm">
+      <div className="ptb">
+        <div className="chs" style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <div className="chp">
+            <HexBadge color="#5a9a14" />
+            <span>Total Customer Pool</span>
+            <b>{customers.length}</b>
+          </div>
+          <div className="chp">
+            <HexBadge color="#2f8fd0" />
+            <span>New Signups Today</span>
+            <b>{todayCount}</b>
+          </div>
         </div>
-    );
+
+        <div className="srch">
+          <PosIcon name="search" size={16} />
+          <input
+            type="text"
+            placeholder="Search name, phone, email..."
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setPage(1)
+            }}
+          />
+        </div>
+
+        <div className="dd">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setExportOpen((o) => !o)}
+          >
+            <PosIcon name="download" size={16} />
+            <span>Export File ⌄</span>
+          </button>
+          {exportOpen && (
+            <div className="dm">
+              <button type="button" onClick={exportCsv}>
+                Export CSV
+              </button>
+              <button type="button" onClick={exportExcel}>
+                Export Excel (.xlsx)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExportOpen(false)
+                  toast.success(`Prepared broadcast list (${filtered.length} contacts)`)
+                }}
+              >
+                WhatsApp List
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="pbody">
+        <div className="vn" aria-label="Customer Cohorts">
+          <button
+            type="button"
+            className={tab === 'all' ? 'on' : ''}
+            onClick={() => {
+              setTab('all')
+              setPage(1)
+            }}
+          >
+            <PosIcon name="users" size={20} />
+            <span>All</span>
+          </button>
+          <button
+            type="button"
+            className={tab === 'today' ? 'on' : ''}
+            onClick={() => {
+              setTab('today')
+              setPage(1)
+            }}
+          >
+            <PosIcon name="day" size={20} />
+            <span>Today</span>
+          </button>
+          <button
+            type="button"
+            className={tab === 'week' ? 'on' : ''}
+            onClick={() => {
+              setTab('week')
+              setPage(1)
+            }}
+          >
+            <PosIcon name="clock" size={20} />
+            <span>This Week</span>
+          </button>
+        </div>
+
+        <div className="oc">
+          <div className="scr">
+            <table>
+              <thead>
+                <tr>
+                  <th>Customer</th>
+                  <th>Phone</th>
+                  <th>Email</th>
+                  <th>Visits</th>
+                  <th className="so" onClick={() => setSortAsc((a) => !a)}>
+                    Total Spent {sortAsc ? '↑' : '↓'}
+                  </th>
+                  <th>Joined</th>
+                  <th>Tag</th>
+                </tr>
+              </thead>
+              <tbody>
+                {loading ? (
+                  <tr>
+                    <td colSpan={7}>
+                      <div className="empty">Loading customers...</div>
+                    </td>
+                  </tr>
+                ) : paged.length === 0 ? (
+                  <tr>
+                    <td colSpan={7}>
+                      <div className="empty">No customers found.</div>
+                    </td>
+                  </tr>
+                ) : (
+                  paged.map((c) => {
+                    const name = c.name || 'Guest Diner'
+                    const init = name
+                      .split(' ')
+                      .map((w) => w[0])
+                      .join('')
+                      .slice(0, 2)
+                      .toUpperCase()
+                    const isNewToday = c.createdAt?.startsWith(todayStr)
+                    return (
+                      <tr key={c.id}>
+                        <td className="c1" data-l="Customer">
+                          <span className="av">{init || 'GD'}</span>
+                          <div className="nm">
+                            <b>{name}</b>
+                          </div>
+                        </td>
+                        <td data-l="Phone">{c.phone || '—'}</td>
+                        <td data-l="Email" style={{ color: 'var(--mu)' }}>
+                          {c.email || '—'}
+                        </td>
+                        <td data-l="Visits">{c.visitCount ?? c.ordersCount ?? 1}</td>
+                        <td data-l="Spent">
+                          <b>₹{Math.round(Number(c.totalSpent || 0)).toLocaleString('en-IN')}</b>
+                        </td>
+                        <td data-l="Joined" style={{ color: 'var(--mu)' }}>
+                          {c.createdAt ? new Date(c.createdAt).toLocaleDateString() : '—'}
+                        </td>
+                        <td data-l="Tag">
+                          {isNewToday ? (
+                            <span className="pl b">Today</span>
+                          ) : (
+                            <span className="pl">Regular</span>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="pg">
+            <span>
+              Page {page} of {totalPages} ({filtered.length} total)
+            </span>
+            <div>
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                ‹
+              </button>
+              <button type="button" className="on">
+                {page}
+              </button>
+              <button
+                type="button"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                ›
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
 }

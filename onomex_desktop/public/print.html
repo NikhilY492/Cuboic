@@ -3,6 +3,39 @@
 <head>
   <meta charset="UTF-8">
   <title>Print preview</title>
+  <style>
+    @page {
+      margin: 0;
+    }
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      width: 100% !important;
+      background-color: #ffffff !important;
+      color: #000000 !important;
+      font-family: monospace, 'Courier New', Courier, sans-serif !important;
+      font-size: 11px;
+      line-height: 1.25;
+    }
+    #main {
+      width: 230px !important;
+      max-width: 230px !important;
+      margin: 0 !important;
+      margin-left: 16px !important;
+      padding: 0 !important;
+      box-sizing: border-box !important;
+    }
+    .barcode-container img, #main img, #main canvas {
+      display: block !important;
+      margin: 0 auto !important;
+      max-width: 100% !important;
+      image-rendering: -webkit-optimize-contrast !important;
+      image-rendering: pixelated !important;
+    }
+  </style>
   <script defer="defer" src="renderer.js"></script>
   <link href="renderer.min.css" rel="stylesheet">
 </head>

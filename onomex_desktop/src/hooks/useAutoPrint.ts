@@ -15,44 +15,49 @@ export function useAutoPrint() {
 
     // Helper to get active printer name
     const getTargetPrinter = async (type: 'receipt' | 'kot') => {
-      const explicit = type === 'receipt' 
+      let explicit = type === 'receipt' 
         ? localStorage.getItem('onomex_receipt_printer') 
         : localStorage.getItem('onomex_kot_printer')
       
-      if (explicit) return explicit
-
       const general = localStorage.getItem('onomex_kot_printer') || localStorage.getItem('onomex_receipt_printer')
-      if (general) return general
+      let target = explicit || general
 
-      // Auto-detect printer from system if not yet configured
+      // Verify printer actually exists in system or auto-detect
       if (window.ipcRenderer) {
         try {
           const printers = await window.ipcRenderer.invoke('print:get-printers')
-          const posPrinter = printers.find((p: any) => 
-            /pos|kpc|caysn|thermal|receipt/i.test(p.name)
-          )
-          if (posPrinter) {
-            localStorage.setItem('onomex_receipt_printer', posPrinter.name)
-            localStorage.setItem('onomex_kot_printer', posPrinter.name)
-            return posPrinter.name
+          if (Array.isArray(printers) && printers.length > 0) {
+            // Check if saved target printer exists
+            if (target && printers.some((p: any) => p.name === target)) {
+              return target
+            }
+
+            // Find connected thermal/POS printer
+            const posPrinter = printers.find((p: any) => 
+              /pos|kpc|caysn|thermal|receipt/i.test(p.name)
+            )
+            if (posPrinter) {
+              localStorage.setItem('onomex_receipt_printer', posPrinter.name)
+              localStorage.setItem('onomex_kot_printer', posPrinter.name)
+              return posPrinter.name
+            }
+
+            const defaultPrinter = printers.find((p: any) => p.isDefault)
+            if (defaultPrinter) return defaultPrinter.name
+            return printers[0].name
           }
-          const defaultPrinter = printers.find((p: any) => p.isDefault)
-          if (defaultPrinter) return defaultPrinter.name
-          if (printers.length > 0) return printers[0].name
         } catch {
           // ignore error
         }
       }
-      return null
+      return target || null
     }
 
     // Handle new order received
     const handleNewOrder = async (order: Order) => {
       console.log('[DEBUG] AutoPrint: order:new received for order:', order.id)
       
-      const isAutoPrintEnabled = 
-        localStorage.getItem('onomex_auto_print_enabled') !== 'false' &&
-        localStorage.getItem('onomex_auto_print_kot') !== 'false'
+      const isAutoPrintEnabled = localStorage.getItem('onomex_auto_print_enabled') !== 'false'
       
       if (!isAutoPrintEnabled) {
         console.log('[DEBUG] AutoPrint: Disabled in settings')
@@ -74,19 +79,19 @@ export function useAutoPrint() {
         if (mode === 'receipt' || mode === 'both') {
           const printerName = await getTargetPrinter('receipt')
           if (printerName) {
-            await printReceipt(order, printerName, { paperWidth })
-            toast.success(`Receipt printed for Order #${shortId}`)
+            await printReceipt(order, printerName, { paperWidth, includeBarcode: true })
+            toast.success(`Receipt printed with Barcode for Order #${shortId}`)
           } else {
-            toast.error('No printer selected for receipt auto-printing.')
+            toast.error('No printer found for receipt auto-printing.')
           }
         }
 
         if (mode === 'kot' || mode === 'both') {
           const kotPrinterName = await getTargetPrinter('kot')
           if (kotPrinterName) {
-            await printKOT(order, kotPrinterName, { paperWidth })
+            await printKOT(order, kotPrinterName, { paperWidth, includeBarcode: true })
             if (mode !== 'both') {
-              toast.success(`KOT printed for Order #${shortId}`)
+              toast.success(`KOT printed with Barcode for Order #${shortId}`)
             }
           }
         }
@@ -106,8 +111,8 @@ export function useAutoPrint() {
         const printerName = await getTargetPrinter('kot')
         if (printerName) {
           const paperWidth = (localStorage.getItem('onomex_paper_width') || '80mm') as '80mm' | '58mm'
-          await printKOT(order, printerName, { paperWidth })
-          toast.success(`KOT printed for Order #${order.id.slice(-8).toUpperCase()}`)
+          await printKOT(order, printerName, { paperWidth, includeBarcode: true })
+          toast.success(`KOT printed with Barcode for Order #${order.id.slice(-8).toUpperCase()}`)
         }
       } catch (err: any) {
         console.error('KOT Print failed:', err)
