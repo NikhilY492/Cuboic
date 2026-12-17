@@ -55,9 +55,16 @@ jobs:
             $COMPOSE_CMD ps
 
             echo "=== Waiting for backend health ==="
-            sleep 5
-            if ! curl -sf http://localhost:3000/health >/dev/null 2>&1 && ! curl -sf http://localhost:3000/ >/dev/null 2>&1; then
-              echo "=== Backend logs (check failed) ==="
+            READY=0
+            for i in $(seq 1 30); do
+              if curl -sf http://localhost:3000/health >/dev/null 2>&1; then
+                READY=1
+                break
+              fi
+              sleep 2
+            done
+            if [ "$READY" -ne 1 ]; then
+              echo "=== Backend logs (health check timed out after 60s) ==="
               $COMPOSE_CMD logs --tail=60 backend
               exit 1
             fi
