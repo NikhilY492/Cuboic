@@ -16,16 +16,17 @@ jobs:
           username: ${{ secrets.EC2_USERNAME }}
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
+            set -e
+
             echo "=== Disk usage before deploy ==="
             df -h /
 
-            echo "=== Cleaning Docker resources ==="
-            docker image prune -af
-            docker builder prune -af
-            docker volume prune -f
+            echo "=== Ensuring Docker daemon is running ==="
+            sudo systemctl enable --now docker
 
-            echo "=== Cleaning npm cache ==="
-            npm cache clean --force
+            echo "=== Cleaning unused Docker resources ==="
+            sudo docker image prune -af || true
+            sudo docker builder prune -af || true
 
             echo "=== Disk usage after cleanup ==="
             df -h /
@@ -35,16 +36,29 @@ jobs:
             git reset --hard HEAD
             git pull origin main
 
-            echo "=== Installing dependencies ==="
+            echo "=== Checking backend .env ==="
             cd onomex_backend
-            npm ci
+            if [ ! -f .env ]; then
+              echo "ERROR: ~/Cuboic/onomex_backend/.env is missing on EC2!"
+              exit 1
+            fi
 
-            echo "=== Building ==="
-            npm run build
+            echo "=== Building and starting containers ==="
+            if sudo docker compose version >/dev/null 2>&1; then
+              COMPOSE_CMD="sudo docker compose"
+            else
+              COMPOSE_CMD="sudo /usr/local/bin/docker-compose"
+            fi
 
-            echo "=== Restarting PM2 ==="
-            pm2 describe onomex_backend > /dev/null 2>&1 \
-              && pm2 restart onomex_backend \
-              || pm2 start dist/src/main.js --name onomex_backend
+            $COMPOSE_CMD up -d --build
+            sudo docker image prune -f || true
+            $COMPOSE_CMD ps
 
-            pm2 save
+            echo "=== Waiting for backend health ==="
+            sleep 5
+            if ! curl -sf http://localhost:3000/health >/dev/null 2>&1 && ! curl -sf http://localhost:3000/ >/dev/null 2>&1; then
+              echo "=== Backend logs (check failed) ==="
+              $COMPOSE_CMD logs --tail=60 backend
+              exit 1
+            fi
+            echo "Backend is up and responding on port 3000!"
