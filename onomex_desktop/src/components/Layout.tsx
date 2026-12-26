@@ -22,6 +22,11 @@ const PAGE_META: Record<string, { key: string; title: string; subtitle: string }
     title: 'Orders',
     subtitle: 'See and manage orders',
   },
+  '/deliveries': {
+    key: 'deliveries',
+    title: 'RobotDispatch',
+    subtitle: 'Manage robot fleet and table cabinet dispatches',
+  },
   '/inventory': {
     key: 'inventory',
     title: 'Inventory',
@@ -145,7 +150,7 @@ export default function Layout() {
 
             <div className="tr">
               <div className="pill" id="tp">
-                <span className="dp">{dateStr} · </span>
+                <span className="dp">{dateStr} </span>
                 <span>{timeStr}</span>
                 <button
                   id="ibc"

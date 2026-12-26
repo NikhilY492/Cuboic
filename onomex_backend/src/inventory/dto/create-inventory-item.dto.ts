@@ -4,15 +4,19 @@ export class CreateInventoryItemDto {
   @IsString()
   outletId: string;
 
+  @IsOptional()
+  @IsString()
+  ingredientId?: string;
+
   @IsString()
   name: string;
 
   @IsString()
-  unit: string; // kg, l, g, ml, pcs
+  unit: string;
 
   @IsOptional()
   @IsString()
-  category?: string; // Vegetables, Meat, Dairy, DryGoods, General
+  category?: string;
 
   @IsOptional()
   @IsNumber()

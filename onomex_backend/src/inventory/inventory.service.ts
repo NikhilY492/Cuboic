@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
+import { SocketEvents } from '@onomex/shared';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../events/events.gateway';
 import { CreateInventoryItemDto } from './dto/create-inventory-item.dto';
@@ -15,15 +16,66 @@ export class InventoryService {
     private eventsGateway: EventsGateway,
   ) {}
 
-  // ── Item CRUD ────────────────────────────────────────────────────────────
+  async getOutletContext(outletId: string) {
+    const outlet = await this.prisma.outlet.findUnique({
+      where: { id: outletId },
+      select: { id: true, restaurantId: true },
+    });
+    if (!outlet) throw new NotFoundException('Outlet not found');
+    return outlet;
+  }
 
-  create(dto: CreateInventoryItemDto) {
-    return this.prisma.inventoryItem.create({ data: dto });
+  // ── Canonical Restaurant Ingredients ─────────────────────────────────────
+
+  findIngredients(restaurantId: string) {
+    return this.prisma.ingredient.findMany({
+      where: { restaurantId },
+      orderBy: [{ category: 'asc' }, { name: 'asc' }],
+    });
+  }
+
+  createIngredient(
+    restaurantId: string,
+    data: { name: string; unit: string; category?: string },
+  ) {
+    return this.prisma.ingredient.upsert({
+      where: { restaurantId_name: { restaurantId, name: data.name } },
+      update: { unit: data.unit, ...(data.category ? { category: data.category } : {}) },
+      create: {
+        restaurantId,
+        name: data.name,
+        unit: data.unit,
+        category: data.category ?? 'General',
+      },
+    });
+  }
+
+  // ── Outlet Inventory Item CRUD ───────────────────────────────────────────
+
+  async create(dto: CreateInventoryItemDto) {
+    const outlet = await this.getOutletContext(dto.outletId);
+    let ingredientId = dto.ingredientId;
+    if (!ingredientId) {
+      const ingredient = await this.createIngredient(outlet.restaurantId, {
+        name: dto.name,
+        unit: dto.unit,
+        category: dto.category,
+      });
+      ingredientId = ingredient.id;
+    }
+
+    return this.prisma.inventoryItem.create({
+      data: {
+        ...dto,
+        ingredientId,
+      },
+    });
   }
 
   findAll(outletId: string) {
     return this.prisma.inventoryItem.findMany({
       where: { outletId },
+      include: { ingredient: true },
       orderBy: [{ category: 'asc' }, { name: 'asc' }],
     });
   }
@@ -32,13 +84,19 @@ export class InventoryService {
     const items = await this.prisma.inventoryItem.findMany({
       where: { outletId },
     });
-    return items.filter((i) => i.currentStock <= i.reorderLevel);
+    return items.filter(
+      (i) => i.currentStock - i.reservedStock <= i.reorderLevel,
+    );
   }
 
   async findOne(id: string) {
     const item = await this.prisma.inventoryItem.findUnique({
       where: { id },
-      include: { transactions: { orderBy: { createdAt: 'desc' }, take: 20 } },
+      include: {
+        outlet: { select: { id: true, restaurantId: true } },
+        ingredient: true,
+        transactions: { orderBy: { createdAt: 'desc' }, take: 20 },
+      },
     });
     if (!item) throw new NotFoundException('Inventory item not found');
     return item;
@@ -60,29 +118,34 @@ export class InventoryService {
     outletId: string,
     updates: Array<{ id: string; data: Partial<CreateInventoryItemDto> }>,
   ) {
+    const outlet = await this.getOutletContext(outletId);
     const results = await this.prisma.$transaction(
       updates.map((u) =>
         this.prisma.inventoryItem.update({
-          where: { id: u.id, outletId }, // Safety check: must belong to the outlet
+          where: { id: u.id, outletId },
           data: u.data,
         }),
       ),
     );
-    this.eventsGateway.emitToRestaurant(outletId, 'inventory:bulk-updated', {
-      count: results.length,
-    });
+    this.eventsGateway.emitToRestaurant(
+      outlet.restaurantId,
+      'inventory:bulk-updated',
+      { count: results.length, outletId },
+      outlet.id,
+    );
     return results;
   }
 
-  // ── Stock In (Procurement) ───────────────────────────────────────────────
+  // ── Stock In / Adjust ────────────────────────────────────────────────────
 
   async stockIn(id: string, dto: StockInDto) {
-    const item = await this.prisma.inventoryItem.findUnique({ where: { id } });
+    const item = await this.prisma.inventoryItem.findUnique({
+      where: { id },
+      include: { outlet: { select: { id: true, restaurantId: true } } },
+    });
     if (!item) throw new NotFoundException('Inventory item not found');
 
     const newStock = item.currentStock + dto.quantity;
-
-    // Weighted Average Cost update
     let newCost = item.costPerUnit;
     if (dto.costPerUnit !== undefined && dto.costPerUnit > 0) {
       const totalExistingValue = item.currentStock * item.costPerUnit;
@@ -112,17 +175,19 @@ export class InventoryService {
     ]);
 
     this.eventsGateway.emitToRestaurant(
-      item.outletId,
-      'inventory:updated',
+      item.outlet.restaurantId,
+      SocketEvents.InventoryUpdated,
       updated,
+      item.outletId,
     );
     return updated;
   }
 
-  // ── Manual Adjust (Wastage / Spoilage / Correction) ─────────────────────
-
   async adjust(id: string, dto: StockAdjustDto) {
-    const item = await this.prisma.inventoryItem.findUnique({ where: { id } });
+    const item = await this.prisma.inventoryItem.findUnique({
+      where: { id },
+      include: { outlet: { select: { id: true, restaurantId: true } } },
+    });
     if (!item) throw new NotFoundException('Inventory item not found');
 
     const newStock = Math.max(0, item.currentStock - dto.quantity);
@@ -144,200 +209,182 @@ export class InventoryService {
     ]);
 
     this.eventsGateway.emitToRestaurant(
-      item.outletId,
-      'inventory:updated',
+      item.outlet.restaurantId,
+      SocketEvents.InventoryUpdated,
       updated,
+      item.outletId,
     );
     return updated;
   }
 
-  // ── Recipe-Driven Deduction (called by OrdersService) ───────────────────
+  // ── Shared Canonical Ingredient Resolution ───────────────────────────────
+
+  private async resolveNeeds(
+    outletId: string,
+    items: Array<{ itemId: string; quantity: number }>,
+  ) {
+    const recipes = await this.prisma.recipe.findMany({
+      where: { menuItemId: { in: items.map((i) => i.itemId) } },
+      include: { ingredients: { include: { ingredient: true } } },
+    });
+
+    const needByIngredientId = new Map<
+      string,
+      { ingredientId: string; name: string; needed: number }
+    >();
+
+    for (const orderItem of items) {
+      const recipe = recipes.find((r) => r.menuItemId === orderItem.itemId);
+      if (!recipe) continue;
+      for (const ing of recipe.ingredients) {
+        if (!ing.ingredient) continue;
+        const needed = ing.quantity * orderItem.quantity;
+        const prev = needByIngredientId.get(ing.ingredientId);
+        needByIngredientId.set(ing.ingredientId, {
+          ingredientId: ing.ingredientId,
+          name: ing.ingredient.name,
+          needed: (prev?.needed ?? 0) + needed,
+        });
+      }
+    }
+
+    const outletItems = await this.prisma.inventoryItem.findMany({
+      where: { outletId },
+    });
+
+    const byIngredientId = new Map<string, (typeof outletItems)[number]>();
+    const byName = new Map<string, (typeof outletItems)[number]>();
+    for (const inv of outletItems) {
+      if (inv.ingredientId) byIngredientId.set(inv.ingredientId, inv);
+      byName.set(inv.name, inv);
+    }
+
+    return { needByIngredientId, byIngredientId, byName };
+  }
 
   async deductForOrder(
     outletId: string,
     orderId: string,
     items: Array<{ itemId: string; quantity: number }>,
   ): Promise<void> {
-    // Load all recipes for ordered menu items
-    const recipes = await this.prisma.recipe.findMany({
-      where: { menuItemId: { in: items.map((i) => i.itemId) } },
-      include: { ingredients: { include: { inventoryItem: true } } },
-    });
+    const outlet = await this.getOutletContext(outletId);
+    const { needByIngredientId, byIngredientId, byName } =
+      await this.resolveNeeds(outletId, items);
 
-    // Build deduction map: inventoryItemName → total quantity needed
-    const deductions = new Map<string, { needed: number; outletId: string }>();
-    for (const orderItem of items) {
-      const recipe = recipes.find((r) => r.menuItemId === orderItem.itemId);
-      if (!recipe) continue;
-      for (const ing of recipe.ingredients) {
-        if (!ing.inventoryItem) continue;
-        const name = ing.inventoryItem.name;
-        const needed = ing.quantity * orderItem.quantity;
-        const existing = deductions.get(name)?.needed ?? 0;
-        deductions.set(name, {
-          needed: existing + needed,
-          outletId,
-        });
-      }
-    }
+    if (needByIngredientId.size === 0) return;
 
-    if (deductions.size === 0) return;
-
-    // Validate stock availability atomically
-    const inventoryItems = await this.prisma.inventoryItem.findMany({
-      where: { name: { in: Array.from(deductions.keys()) }, outletId },
-    });
-
-    const inventoryItemMap = new Map(inventoryItems.map((i) => [i.name, i]));
-
-    for (const [name, { needed }] of deductions.entries()) {
-      const item = inventoryItemMap.get(name);
-      if (!item) {
-        throw new BadRequestException(`Inventory item "${name}" not found in outlet ${outletId}`);
-      }
-      const available = item.currentStock - item.reservedStock;
-      if (available < needed) {
+    const ops: Array<{ inv: any; needed: number }> = [];
+    for (const need of needByIngredientId.values()) {
+      const inv =
+        byIngredientId.get(need.ingredientId) ?? byName.get(need.name);
+      if (!inv) {
         throw new BadRequestException(
-          `Insufficient stock for "${item.name}": need ${needed}${item.unit}, available ${available}${item.unit}`,
+          `Inventory item "${need.name}" not found in outlet ${outletId}`,
         );
       }
+      const available = inv.currentStock - inv.reservedStock;
+      if (available < need.needed) {
+        throw new BadRequestException(
+          `Insufficient stock for "${inv.name}": need ${need.needed}${inv.unit}, available ${available}${inv.unit}`,
+        );
+      }
+      ops.push({ inv, needed: need.needed });
     }
 
-    // Atomically deduct all
     await this.prisma.$transaction(
-      Array.from(deductions.entries()).flatMap(([name, { needed }]) => {
-        const item = inventoryItemMap.get(name)!;
-        return [
-          this.prisma.inventoryItem.update({
-            where: { id: item.id },
-            data: { currentStock: { decrement: needed } },
-          }),
-          this.prisma.stockTransaction.create({
-            data: {
-              inventoryItemId: item.id,
-              outletId,
-              type: 'StockOut',
-              quantity: needed,
-              referenceId: orderId,
-              notes: `Auto-deducted for order ${orderId}`,
-            },
-          }),
-        ];
-      }),
+      ops.flatMap(({ inv, needed }) => [
+        this.prisma.inventoryItem.update({
+          where: { id: inv.id },
+          data: { currentStock: { decrement: needed } },
+        }),
+        this.prisma.stockTransaction.create({
+          data: {
+            inventoryItemId: inv.id,
+            outletId,
+            type: 'StockOut',
+            quantity: needed,
+            referenceType: 'Order',
+            referenceId: orderId,
+            notes: `Auto-deducted for order ${orderId}`,
+          },
+        }),
+      ]),
     );
 
-    this.eventsGateway.emitToRestaurant(outletId, 'inventory:deducted', {
-      orderId,
-    });
+    this.eventsGateway.emitToRestaurant(
+      outlet.restaurantId,
+      'inventory:deducted',
+      { orderId, outletId },
+      outlet.id,
+    );
   }
-
-  // ── Recipe-Driven Refund (called by OrdersService when items are modified/cancelled) ───
 
   async refundForOrder(
     outletId: string,
     orderId: string,
     items: Array<{ itemId: string; quantity: number }>,
   ): Promise<void> {
-    // Load all recipes for ordered menu items
-    const recipes = await this.prisma.recipe.findMany({
-      where: { menuItemId: { in: items.map((i) => i.itemId) } },
-      include: { ingredients: { include: { inventoryItem: true } } },
-    });
+    const outlet = await this.getOutletContext(outletId);
+    const { needByIngredientId, byIngredientId, byName } =
+      await this.resolveNeeds(outletId, items);
 
-    // Build refund map: inventoryItemName → total quantity to refund
-    const refunds = new Map<string, { needed: number; outletId: string }>();
-    for (const orderItem of items) {
-      const recipe = recipes.find((r) => r.menuItemId === orderItem.itemId);
-      if (!recipe) continue;
-      for (const ing of recipe.ingredients) {
-        if (!ing.inventoryItem) continue;
-        const name = ing.inventoryItem.name;
-        const needed = ing.quantity * orderItem.quantity;
-        const existing = refunds.get(name)?.needed ?? 0;
-        refunds.set(name, {
-          needed: existing + needed,
-          outletId,
-        });
-      }
-    }
+    if (needByIngredientId.size === 0) return;
 
-    if (refunds.size === 0) return;
+    const ops = Array.from(needByIngredientId.values())
+      .map((need) => ({
+        inv: byIngredientId.get(need.ingredientId) ?? byName.get(need.name),
+        needed: need.needed,
+      }))
+      .filter((x): x is { inv: NonNullable<typeof x.inv>; needed: number } =>
+        Boolean(x.inv),
+      );
 
-    const inventoryItems = await this.prisma.inventoryItem.findMany({
-      where: { name: { in: Array.from(refunds.keys()) }, outletId },
-    });
-    
-    const inventoryItemMap = new Map(inventoryItems.map((i) => [i.name, i]));
-
-    // Atomically refund all
     await this.prisma.$transaction(
-      Array.from(refunds.entries()).flatMap(([name, { needed }]) => {
-        const item = inventoryItemMap.get(name);
-        if (!item) return [];
-        return [
-          this.prisma.inventoryItem.update({
-            where: { id: item.id },
-            data: { currentStock: { increment: needed } },
-          }),
-          this.prisma.stockTransaction.create({
-            data: {
-              inventoryItemId: item.id,
-              outletId,
-              type: 'StockIn',
-              quantity: needed,
-              referenceId: orderId,
-              notes: `Auto-refunded due to order modification ${orderId}`,
-            },
-          }),
-        ];
-      }),
+      ops.flatMap(({ inv, needed }) => [
+        this.prisma.inventoryItem.update({
+          where: { id: inv.id },
+          data: { currentStock: { increment: needed } },
+        }),
+        this.prisma.stockTransaction.create({
+          data: {
+            inventoryItemId: inv.id,
+            outletId,
+            type: 'StockIn',
+            quantity: needed,
+            referenceType: 'Order',
+            referenceId: orderId,
+            notes: `Auto-refunded due to pre-prep order modification ${orderId}`,
+          },
+        }),
+      ]),
     );
 
-    this.eventsGateway.emitToRestaurant(outletId, 'inventory:refunded', {
-      orderId,
-    });
+    this.eventsGateway.emitToRestaurant(
+      outlet.restaurantId,
+      'inventory:refunded',
+      { orderId, outletId },
+      outlet.id,
+    );
   }
-
-  // ── Check availability for a set of menu items ──────────────────────────
 
   async checkAvailability(
     outletId: string,
     items: Array<{ itemId: string; quantity: number }>,
   ): Promise<{ available: boolean; unavailable: string[] }> {
-    const recipes = await this.prisma.recipe.findMany({
-      where: { menuItemId: { in: items.map((i) => i.itemId) } },
-      include: { ingredients: { include: { inventoryItem: true } } },
-    });
-
-    const neededMap = new Map<string, number>();
-
-    for (const orderItem of items) {
-      const recipe = recipes.find((r) => r.menuItemId === orderItem.itemId);
-      if (!recipe) continue;
-      for (const ing of recipe.ingredients) {
-        if (!ing.inventoryItem) continue;
-        const name = ing.inventoryItem.name;
-        const needed = ing.quantity * orderItem.quantity;
-        neededMap.set(name, (neededMap.get(name) || 0) + needed);
-      }
-    }
-
-    const inventoryItems = await this.prisma.inventoryItem.findMany({
-      where: { name: { in: Array.from(neededMap.keys()) }, outletId },
-    });
-    const inventoryItemMap = new Map(inventoryItems.map((i) => [i.name, i]));
+    const { needByIngredientId, byIngredientId, byName } =
+      await this.resolveNeeds(outletId, items);
 
     const unavailable: string[] = [];
-    
-    for (const [name, needed] of neededMap.entries()) {
-      const item = inventoryItemMap.get(name);
-      if (!item) {
-        unavailable.push(name);
+    for (const need of needByIngredientId.values()) {
+      const inv =
+        byIngredientId.get(need.ingredientId) ?? byName.get(need.name);
+      if (!inv) {
+        unavailable.push(need.name);
         continue;
       }
-      const avail = item.currentStock - item.reservedStock;
-      if (avail < needed) {
-        unavailable.push(item.name);
+      const avail = inv.currentStock - inv.reservedStock;
+      if (avail < need.needed) {
+        unavailable.push(inv.name);
       }
     }
 

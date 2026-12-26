@@ -1,9 +1,16 @@
 import { useEffect, useRef } from 'react'
+import { SocketEvents } from '@onomex/shared'
 import socket from '../api/socket'
+import { apiClient } from '../api/apiClient'
 import { useAuth } from '../contexts/AuthContext'
 import { printKOT, type Order } from '../utils/printKOT'
 import { printReceipt } from '../utils/printReceipt'
 import toast from 'react-hot-toast'
+
+type PrintableOrderWithFlags = Order & {
+  kotPrinted?: boolean
+  receiptPrinted?: boolean
+}
 
 export function useAutoPrint() {
   const { user } = useAuth()
@@ -13,27 +20,26 @@ export function useAutoPrint() {
     if (!user?.restaurantId) return
     const rId = user.restaurantId
 
-    // Helper to get active printer name
     const getTargetPrinter = async (type: 'receipt' | 'kot') => {
-      let explicit = type === 'receipt' 
-        ? localStorage.getItem('onomex_receipt_printer') 
-        : localStorage.getItem('onomex_kot_printer')
-      
-      const general = localStorage.getItem('onomex_kot_printer') || localStorage.getItem('onomex_receipt_printer')
-      let target = explicit || general
+      const explicit =
+        type === 'receipt'
+          ? localStorage.getItem('onomex_receipt_printer')
+          : localStorage.getItem('onomex_kot_printer')
 
-      // Verify printer actually exists in system or auto-detect
+      const general =
+        localStorage.getItem('onomex_kot_printer') ||
+        localStorage.getItem('onomex_receipt_printer')
+      const target = explicit || general
+
       if (window.ipcRenderer) {
         try {
           const printers = await window.ipcRenderer.invoke('print:get-printers')
           if (Array.isArray(printers) && printers.length > 0) {
-            // Check if saved target printer exists
             if (target && printers.some((p: any) => p.name === target)) {
               return target
             }
 
-            // Find connected thermal/POS printer
-            const posPrinter = printers.find((p: any) => 
+            const posPrinter = printers.find((p: any) =>
               /pos|kpc|caysn|thermal|receipt/i.test(p.name)
             )
             if (posPrinter) {
@@ -53,56 +59,11 @@ export function useAutoPrint() {
       return target || null
     }
 
-    // Handle new order received
-    const handleNewOrder = async (order: Order) => {
-      console.log('[DEBUG] AutoPrint: order:new received for order:', order.id)
-      
+    // KOT prints when order enters Preparing (gated by kotPrinted idempotency)
+    const handlePrintKOTEvent = async (order: PrintableOrderWithFlags) => {
       const isAutoPrintEnabled = localStorage.getItem('onomex_auto_print_enabled') !== 'false'
-      
-      if (!isAutoPrintEnabled) {
-        console.log('[DEBUG] AutoPrint: Disabled in settings')
-        return
-      }
+      if (!isAutoPrintEnabled || order.kotPrinted) return
 
-      const dedupeKey = `new:${order.id}`
-      if (printedOrdersRef.current.has(dedupeKey)) {
-        console.log('[DEBUG] AutoPrint: Order already printed:', order.id)
-        return
-      }
-      printedOrdersRef.current.add(dedupeKey)
-
-      const mode = localStorage.getItem('onomex_auto_print_mode') || 'receipt' // 'receipt' | 'kot' | 'both'
-      const paperWidth = (localStorage.getItem('onomex_paper_width') || '80mm') as '80mm' | '58mm'
-      const shortId = order.id.slice(-8).toUpperCase()
-
-      try {
-        if (mode === 'receipt' || mode === 'both') {
-          const printerName = await getTargetPrinter('receipt')
-          if (printerName) {
-            await printReceipt(order, printerName, { paperWidth, includeBarcode: true })
-            toast.success(`Receipt printed with Barcode for Order #${shortId}`)
-          } else {
-            toast.error('No printer found for receipt auto-printing.')
-          }
-        }
-
-        if (mode === 'kot' || mode === 'both') {
-          const kotPrinterName = await getTargetPrinter('kot')
-          if (kotPrinterName) {
-            await printKOT(order, kotPrinterName, { paperWidth, includeBarcode: true })
-            if (mode !== 'both') {
-              toast.success(`KOT printed with Barcode for Order #${shortId}`)
-            }
-          }
-        }
-      } catch (err: any) {
-        console.error('[DEBUG] AutoPrint error:', err)
-        toast.error(`Auto-print failed: ${err.message || err.toString()}`)
-      }
-    }
-
-    // Handle explicit KOT print event
-    const handlePrintKOTEvent = async (order: Order) => {
       const dedupeKey = `kot:${order.id}`
       if (printedOrdersRef.current.has(dedupeKey)) return
       printedOrdersRef.current.add(dedupeKey)
@@ -112,20 +73,48 @@ export function useAutoPrint() {
         if (printerName) {
           const paperWidth = (localStorage.getItem('onomex_paper_width') || '80mm') as '80mm' | '58mm'
           await printKOT(order, printerName, { paperWidth, includeBarcode: true })
-          toast.success(`KOT printed with Barcode for Order #${order.id.slice(-8).toUpperCase()}`)
+          await apiClient.patch(`/printers/order/${order.id}/mark-printed`, { printType: 'KOT' }).catch(() => {})
+          toast.success(`KOT printed for Order #${order.id.slice(-8).toUpperCase()}`)
         }
       } catch (err: any) {
+        printedOrdersRef.current.delete(dedupeKey)
         console.error('KOT Print failed:', err)
-        toast.error(`Print failed: ${err.message}`)
+        toast.error(`KOT print failed: ${err.message}`)
       }
     }
 
-    socket.on(`order:new:${rId}`, handleNewOrder)
-    socket.on(`order:print_kot:${rId}`, handlePrintKOTEvent)
+    // Receipt prints ONLY on payment settlement (ADR 0002, gated by receiptPrinted idempotency)
+    const handlePrintReceiptEvent = async (order: PrintableOrderWithFlags) => {
+      const isAutoPrintEnabled = localStorage.getItem('onomex_auto_print_enabled') !== 'false'
+      if (!isAutoPrintEnabled || order.receiptPrinted) return
+
+      const dedupeKey = `receipt:${order.id}`
+      if (printedOrdersRef.current.has(dedupeKey)) return
+      printedOrdersRef.current.add(dedupeKey)
+
+      try {
+        const printerName = await getTargetPrinter('receipt')
+        if (printerName) {
+          const paperWidth = (localStorage.getItem('onomex_paper_width') || '80mm') as '80mm' | '58mm'
+          await printReceipt(order, printerName, { paperWidth, includeBarcode: true })
+          await apiClient.patch(`/printers/order/${order.id}/mark-printed`, { printType: 'RECEIPT' }).catch(() => {})
+          toast.success(`Receipt printed for Order #${order.id.slice(-8).toUpperCase()}`)
+        }
+      } catch (err: any) {
+        printedOrdersRef.current.delete(dedupeKey)
+        console.error('Receipt Print failed:', err)
+        toast.error(`Receipt print failed: ${err.message}`)
+      }
+    }
+
+    const kotEvent = `${SocketEvents.OrderPrintKot}:${rId}`
+    const receiptEvent = `${SocketEvents.OrderPrintReceipt}:${rId}`
+    socket.on(kotEvent, handlePrintKOTEvent)
+    socket.on(receiptEvent, handlePrintReceiptEvent)
 
     return () => {
-      socket.off(`order:new:${rId}`, handleNewOrder)
-      socket.off(`order:print_kot:${rId}`, handlePrintKOTEvent)
+      socket.off(kotEvent, handlePrintKOTEvent)
+      socket.off(receiptEvent, handlePrintReceiptEvent)
     }
   }, [user?.restaurantId])
 }

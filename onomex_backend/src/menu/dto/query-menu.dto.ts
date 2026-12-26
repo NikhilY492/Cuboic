@@ -6,6 +6,10 @@ export class QueryMenuDto {
 
   @IsOptional()
   @IsString()
+  outletId?: string;
+
+  @IsOptional()
+  @IsString()
   tableId?: string;
 
   @IsOptional()

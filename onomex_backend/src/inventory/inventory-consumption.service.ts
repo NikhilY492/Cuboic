@@ -5,19 +5,18 @@ import { Prisma } from '@prisma/client';
 export class InventoryConsumptionService {
   private readonly logger = new Logger(InventoryConsumptionService.name);
 
-  // Configurable flag for negative stock (defaults to true)
   private readonly ALLOW_NEGATIVE_STOCK =
     process.env.ALLOW_NEGATIVE_STOCK !== 'false';
 
-  async consumeOrderInventory(
+  private async resolveOrderIngredientNeeds(
     orderId: string,
     tx: Prisma.TransactionClient,
-  ): Promise<void> {
-    // 1. Fetch Order and Items
+  ) {
     const order = await tx.order.findUnique({
       where: { id: orderId },
       include: {
         outlet: true,
+        orderItems: true,
       },
     });
 
@@ -27,38 +26,34 @@ export class InventoryConsumptionService {
 
     if (!order.outletId) {
       this.logger.warn(
-        `Order ${orderId} has no outletId. Skipping inventory deduction.`,
+        `Order ${orderId} has no outletId. Skipping inventory operation.`,
       );
-      return;
+      return null;
     }
 
-    // items is stored as Json in DB: [{itemId, name, unitPrice, quantity}]
-    const items = (order.items as any[]) || [];
-    if (items.length === 0) return;
+    const items = order.orderItems ?? [];
+    if (items.length === 0) return null;
 
-    // 2. Fetch Recipes and Ingredients
     const recipes = await tx.recipe.findMany({
-      where: { menuItemId: { in: items.map((i) => i.itemId) } },
-      include: { ingredients: { include: { inventoryItem: true } } },
+      where: { menuItemId: { in: items.map((i) => i.menuItemId) } },
+      include: { ingredients: { include: { ingredient: true } } },
     });
 
-    // Handle missing recipes
     const itemIdsWithRecipes = new Set(recipes.map((r) => r.menuItemId));
     for (const item of items) {
-      if (!itemIdsWithRecipes.has(item.itemId)) {
+      if (!itemIdsWithRecipes.has(item.menuItemId)) {
         this.logger.warn(
-          `Menu item ${item.name} (${item.itemId}) has no recipe configured.`,
+          `Menu item ${item.name} (${item.menuItemId}) has no recipe configured.`,
         );
-
-        // Audit warning for missing recipe
         await tx.auditLog.create({
           data: {
             restaurantId: order.restaurantId,
-            userId: order.customerId || 'SYSTEM', // Fallback to SYSTEM if no customer
+            outletId: order.outletId,
+            userId: order.customerId || 'SYSTEM',
             action: 'INVENTORY_MISSING_RECIPE',
             details: {
               orderId,
-              menuItemId: item.itemId,
+              menuItemId: item.menuItemId,
               menuItemName: item.name,
               message: 'Menu item has no recipe configured',
             },
@@ -67,88 +62,142 @@ export class InventoryConsumptionService {
       }
     }
 
-    // 3. Calculate Required Deductions
-    const deductions = new Map<string, number>();
+    const needs = new Map<
+      string,
+      { ingredientId: string; name: string; quantity: number }
+    >();
+
     for (const orderItem of items) {
-      const recipe = recipes.find((r) => r.menuItemId === orderItem.itemId);
+      const recipe = recipes.find((r) => r.menuItemId === orderItem.menuItemId);
       if (!recipe) continue;
 
-      for (const ingredient of recipe.ingredients) {
-        if (!ingredient.inventoryItem) continue;
-        const name = ingredient.inventoryItem.name;
-        const needed = ingredient.quantity * orderItem.quantity;
-        const current = deductions.get(name) || 0;
-        deductions.set(name, current + needed);
+      for (const ing of recipe.ingredients) {
+        if (!ing.ingredient) continue;
+        const needed = ing.quantity * orderItem.quantity;
+        const prev = needs.get(ing.ingredientId);
+        needs.set(ing.ingredientId, {
+          ingredientId: ing.ingredientId,
+          name: ing.ingredient.name,
+          quantity: (prev?.quantity ?? 0) + needed,
+        });
       }
     }
 
-    if (deductions.size === 0) return;
+    if (needs.size === 0) return null;
 
-    // 4. Fetch Current Inventory Items for this specific outlet
-    const inventoryItems = await tx.inventoryItem.findMany({
-      where: {
-        name: { in: Array.from(deductions.keys()) },
-        outletId: order.outletId,
-      },
+    const outletInventory = await tx.inventoryItem.findMany({
+      where: { outletId: order.outletId },
     });
 
-    const inventoryItemMap = new Map(inventoryItems.map((i) => [i.name, i]));
+    const byIngredientId = new Map<string, (typeof outletInventory)[number]>();
+    const byName = new Map<string, (typeof outletInventory)[number]>();
+    for (const inv of outletInventory) {
+      if (inv.ingredientId) byIngredientId.set(inv.ingredientId, inv);
+      byName.set(inv.name, inv);
+    }
 
-    for (const [name, neededQty] of deductions.entries()) {
-      const invItem = inventoryItemMap.get(name);
+    const resolved: Array<{
+      invItem: (typeof outletInventory)[number];
+      neededQty: number;
+    }> = [];
+
+    for (const need of needs.values()) {
+      const invItem =
+        byIngredientId.get(need.ingredientId) ?? byName.get(need.name);
       if (!invItem) {
         throw new BadRequestException(
-          `Inventory item ${name} not found in outlet ${order.outletId}`,
+          `Inventory item "${need.name}" not found in outlet ${order.outletId}`,
+        );
+      }
+      resolved.push({ invItem, neededQty: need.quantity });
+    }
+
+    return { order, resolved };
+  }
+
+  /**
+   * Stage 1 (Pending/Confirmed): reserve stock without deducting currentStock.
+   */
+  async reserveOrderInventory(
+    orderId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const ctx = await this.resolveOrderIngredientNeeds(orderId, tx);
+    if (!ctx) return;
+
+    for (const { invItem, neededQty } of ctx.resolved) {
+      const available = invItem.currentStock - invItem.reservedStock;
+      if (!this.ALLOW_NEGATIVE_STOCK && available < neededQty) {
+        throw new BadRequestException(
+          `Insufficient available stock for ${invItem.name}. Required: ${neededQty}, Available: ${available}`,
         );
       }
 
-      // Check negative stock preference
-      if (!this.ALLOW_NEGATIVE_STOCK) {
-        if (invItem.currentStock < neededQty) {
-          throw new BadRequestException(
-            `Insufficient stock for ${invItem.name}. Required: ${neededQty}, Available: ${invItem.currentStock}`,
-          );
-        }
+      await tx.inventoryItem.update({
+        where: { id: invItem.id },
+        data: { reservedStock: { increment: neededQty } },
+      });
+    }
+  }
+
+  /**
+   * Stage 2 (Preparing): release reservation and commit StockOut on currentStock.
+   */
+  async commitOrderInventory(
+    orderId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const ctx = await this.resolveOrderIngredientNeeds(orderId, tx);
+    if (!ctx) return;
+
+    const { order, resolved } = ctx;
+
+    for (const { invItem, neededQty } of resolved) {
+      const newReserved = Math.max(0, invItem.reservedStock - neededQty);
+      const newStock = invItem.currentStock - neededQty;
+
+      if (!this.ALLOW_NEGATIVE_STOCK && invItem.currentStock < neededQty) {
+        throw new BadRequestException(
+          `Insufficient stock for ${invItem.name}. Required: ${neededQty}, On-hand: ${invItem.currentStock}`,
+        );
       }
 
-      const newStock = invItem.currentStock - neededQty;
-      const inventoryItemId = invItem.id;
-
-      // 5. Update InventoryItem
       await tx.inventoryItem.update({
-        where: { id: inventoryItemId },
-        data: { currentStock: newStock },
-      });
-
-      // 6. Create StockTransaction
-      await tx.stockTransaction.create({
+        where: { id: invItem.id },
         data: {
-          inventoryItemId,
-          outletId: order.outletId,
-          type: 'StockOut',
-          quantity: neededQty,
-          referenceType: 'Order',
-          referenceId: orderId,
-          notes: `Auto-deducted for order ${orderId}`,
+          currentStock: newStock,
+          reservedStock: newReserved,
         },
       });
 
-      // 7. Audit Logging
+      await tx.stockTransaction.create({
+        data: {
+          inventoryItemId: invItem.id,
+          outletId: order.outletId!,
+          type: 'StockOut',
+          quantity: neededQty,
+          costPerUnit: invItem.costPerUnit,
+          referenceType: 'Order',
+          referenceId: orderId,
+          notes: `Committed StockOut when order ${orderId} entered Preparing`,
+        },
+      });
+
       await tx.auditLog.create({
         data: {
           restaurantId: order.restaurantId,
+          outletId: order.outletId,
           userId: order.customerId || 'SYSTEM',
           action: 'INVENTORY_AUTO_DEDUCTION',
           details: {
             orderId,
-            inventoryItemId,
+            inventoryItemId: invItem.id,
             quantityDeducted: neededQty,
             outletId: order.outletId,
           },
         },
       });
 
-      // 8. Low Stock Detection
       if (newStock <= invItem.reorderLevel) {
         await tx.systemAlert.create({
           data: {
@@ -158,7 +207,7 @@ export class InventoryConsumptionService {
             restaurantId: order.restaurantId,
             details: {
               type: 'LOW_STOCK',
-              inventoryItemId,
+              inventoryItemId: invItem.id,
               inventoryItemName: invItem.name,
               outletId: order.outletId,
               currentStock: newStock,
@@ -168,5 +217,59 @@ export class InventoryConsumptionService {
         });
       }
     }
+  }
+
+  /**
+   * Release reservedStock when a Pending/Confirmed order is cancelled/modified pre-prep.
+   */
+  async releaseOrderReservation(
+    orderId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const ctx = await this.resolveOrderIngredientNeeds(orderId, tx);
+    if (!ctx) return;
+
+    for (const { invItem, neededQty } of ctx.resolved) {
+      const nextReserved = Math.max(0, invItem.reservedStock - neededQty);
+      await tx.inventoryItem.update({
+        where: { id: invItem.id },
+        data: { reservedStock: nextReserved },
+      });
+    }
+  }
+
+  /**
+   * Record Wastage when an order is cancelled after entering Preparing (never refunds currentStock).
+   */
+  async recordPostPrepWastage(
+    orderId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const ctx = await this.resolveOrderIngredientNeeds(orderId, tx);
+    if (!ctx) return;
+
+    const { order, resolved } = ctx;
+    for (const { invItem, neededQty } of resolved) {
+      await tx.stockTransaction.create({
+        data: {
+          inventoryItemId: invItem.id,
+          outletId: order.outletId!,
+          type: 'Wastage',
+          quantity: neededQty,
+          costPerUnit: invItem.costPerUnit,
+          referenceType: 'Order',
+          referenceId: orderId,
+          notes: `Post-prep cancellation wastage for order ${orderId}`,
+        },
+      });
+    }
+  }
+
+  /** Backward-compatible alias used by older call sites/tests */
+  async consumeOrderInventory(
+    orderId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    return this.commitOrderInventory(orderId, tx);
   }
 }

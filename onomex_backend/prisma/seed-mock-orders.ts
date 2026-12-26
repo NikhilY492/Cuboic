@@ -43,9 +43,9 @@ async function main() {
             const mi = restaurant.menuItems[Math.floor(Math.random() * restaurant.menuItems.length)];
             const qty = Math.floor(Math.random() * 3) + 1;
             items.push({
-                item_id: mi.id,
+                menuItemId: mi.id,
                 name: mi.name,
-                unit_price: mi.price,
+                unitPrice: mi.price,
                 quantity: qty
             });
             subtotal += mi.price * qty;
@@ -59,7 +59,7 @@ async function main() {
                 restaurantId: restaurant.id,
                 tableId: table ? table.id : 'takeaway_virtual',
                 customer_session_id: 'mock-session-' + i,
-                items: items,
+                orderItems: { create: items },
                 subtotal,
                 tax,
                 total,

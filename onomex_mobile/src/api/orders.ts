@@ -1,13 +1,7 @@
+import type { OrderStatus } from '@onomex/shared';
 import api from './client';
 
-export type OrderStatus =
-    | 'Pending'
-    | 'Confirmed'
-    | 'Preparing'
-    | 'Ready'
-    | 'Assigned'
-    | 'Delivered'
-    | 'Cancelled';
+export type { OrderStatus };
 
 export interface OrderItem {
     itemId: string;
@@ -86,9 +80,13 @@ export const ordersApi = {
     create: (data: any) =>
         api.post<Order>('/orders', data).then(r => normalizeOrder(r.data)),
 
-    findAll: (restaurantId: string, status?: string) =>
+    findAll: (restaurantId: string, status?: string, outletId?: string) =>
         api.get<Order[]>('/orders', {
-            params: { restaurantId, ...(status && status !== 'All' ? { status } : {}) },
+            params: {
+                restaurantId,
+                ...(outletId ? { outletId } : {}),
+                ...(status && status !== 'All' ? { status } : {}),
+            },
         }).then(r => (Array.isArray(r.data) ? r.data.map(normalizeOrder) : [])),
 
     findById: (id: string) =>

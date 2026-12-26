@@ -6,14 +6,14 @@ import { useAuth } from '../contexts/AuthContext'
 import { useTheme } from '../contexts/ThemeContext'
 import { BrandLogo, PosIcon } from '../components/PosIcons'
 
-const API_BASE = import.meta.env.VITE_API_URL || 'https://api.thambi.in'
+const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3000'
 
 export default function ProvisionPage() {
-  const [outletId, setOutletId] = useState('')
-  const [username, setUsername] = useState('')
+  const [userId, setUserId] = useState('')
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [showPass, setShowPass] = useState(false)
+  const [error, setError] = useState('')
 
   const { login } = useAuth()
   const { isDark, toggleTheme } = useTheme()
@@ -21,17 +21,17 @@ export default function ProvisionPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!outletId.trim() || !username.trim() || !password) {
-      toast.error('Please fill in all fields')
+    if (!userId.trim() || !password) {
+      toast.error('Please enter Username / Staff ID and password')
       return
     }
 
     setLoading(true)
+    setError('')
     try {
       const response = await axios.post(`${API_BASE}/auth/login`, {
-        username: username.trim(),
+        userId: userId.trim(),
         password,
-        outletId: outletId.trim(),
       })
 
       const token = response.data.access_token || response.data.token
@@ -39,14 +39,24 @@ export default function ProvisionPage() {
         throw new Error('Authentication failed: No token received')
       }
 
-      login(token, outletId.trim())
-      toast.success('Terminal provisioned & logged in')
-      navigate('/pos')
-    } catch (error: any) {
+      let derivedOutletId = ''
+      try {
+        const payloadBase64 = token.split('.')[1]
+        const decoded = JSON.parse(atob(payloadBase64))
+        derivedOutletId = decoded.outletId || ''
+      } catch {
+        // Fallback if token payload cannot be decoded
+      }
+
+      await login(token, derivedOutletId)
+      toast.success('Signed in to Onomex POS')
+      navigate('/dashboard')
+    } catch (err: any) {
       const message =
-        error.response?.data?.message ||
-        error.message ||
-        'Login failed. Verify Outlet ID and credentials.'
+        err.response?.data?.message ||
+        err.message ||
+        'Login failed. Verify Username / Staff ID and password.'
+      setError(message)
       toast.error(message)
     } finally {
       setLoading(false)
@@ -102,36 +112,37 @@ export default function ProvisionPage() {
           </div>
           <h1 style={{ fontSize: 22, fontWeight: 700, margin: 0 }}>Onomex POS Terminal</h1>
           <p style={{ color: 'var(--mu)', fontSize: 13, marginTop: 6 }}>
-            Enter your outlet identifier and staff credentials to sign in
+            Sign in with your Username / Staff ID to continue
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="fl">
-          <label htmlFor="prov-outlet" style={{ marginTop: 0 }}>
-            Outlet ID
-          </label>
-          <div className="inp">
-            <PosIcon name="store" size={18} />
-            <input
-              id="prov-outlet"
-              type="text"
-              value={outletId}
-              onChange={(e) => setOutletId(e.target.value)}
-              placeholder="e.g. outlet-101"
-              autoComplete="organization"
-              disabled={loading}
-            />
+        {error && (
+          <div
+            style={{
+              background: 'var(--rdb)',
+              color: 'var(--rd)',
+              padding: '10px 14px',
+              borderRadius: 8,
+              fontSize: 13,
+              marginBottom: 14,
+            }}
+          >
+            {error}
           </div>
+        )}
 
-          <label htmlFor="prov-user">Staff Username</label>
+        <form onSubmit={handleSubmit} className="fl">
+          <label htmlFor="prov-user" style={{ marginTop: 0 }}>
+            Username / Staff ID
+          </label>
           <div className="inp">
             <PosIcon name="user" size={18} />
             <input
               id="prov-user"
               type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="cashier / manager"
+              value={userId}
+              onChange={(e) => setUserId(e.target.value)}
+              placeholder="e.g. owner01 or staff01"
               autoComplete="username"
               disabled={loading}
             />
@@ -175,7 +186,7 @@ export default function ProvisionPage() {
             disabled={loading}
             style={{ width: '100%', marginTop: 22, padding: '13px 18px', fontSize: 15 }}
           >
-            {loading ? 'Authenticating Terminal...' : 'Launch POS Terminal'}
+            {loading ? 'Signing in...' : 'Sign In'}
           </button>
         </form>
       </div>

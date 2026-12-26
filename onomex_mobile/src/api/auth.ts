@@ -11,6 +11,8 @@ export interface AuthUser {
     userid: string;
     role: string;
     restaurantId: string;
+    outletId?: string | null;
+    permissions?: string[];
     email?: string | null;
     phone?: string | null;
     image_url?: string | null;

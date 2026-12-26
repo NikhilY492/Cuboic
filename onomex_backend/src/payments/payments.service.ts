@@ -5,10 +5,18 @@ import { PrismaService } from '../prisma/prisma.service';
 export class PaymentsService {
   constructor(private prisma: PrismaService) {}
 
-  findAll(restaurantId: string, from?: string, to?: string) {
+  findAll(
+    restaurantId: string,
+    from?: string,
+    to?: string,
+    outletId?: string,
+  ) {
     return this.prisma.payment.findMany({
       where: {
-        order: { restaurantId },
+        order: {
+          restaurantId,
+          ...(outletId ? { outletId } : {}),
+        },
         ...(from || to
           ? {
               createdAt: {
@@ -23,7 +31,7 @@ export class PaymentsService {
     });
   }
 
-  async getSummary(restaurantId: string) {
+  async getSummary(restaurantId: string, outletId?: string) {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
     const end = new Date();
@@ -31,7 +39,10 @@ export class PaymentsService {
 
     const todayPayments = await this.prisma.payment.findMany({
       where: {
-        order: { restaurantId },
+        order: {
+          restaurantId,
+          ...(outletId ? { outletId } : {}),
+        },
         status: 'Paid',
         createdAt: { gte: start, lte: end },
       },

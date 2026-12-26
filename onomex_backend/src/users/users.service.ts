@@ -1,4 +1,8 @@
-import { Injectable, ConflictException } from '@nestjs/common';
+import {
+  Injectable,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import * as bcrypt from 'bcryptjs';
 import { UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -27,10 +31,11 @@ export class UsersService {
         role: (dto.role as UserRole) ?? 'Staff',
         customRoleId: dto.customRoleId ?? null,
         restaurantId: dto.restaurantId ?? null,
+        outletId: dto.outletId ?? null,
         dashboard_config: dto.dashboard_config ?? [
           'Pending',
           'Preparing',
-          'Completed',
+          'Ready',
           'Robots',
         ],
       },
@@ -50,6 +55,7 @@ export class UsersService {
         customRole: true,
         is_active: true,
         restaurantId: true,
+        outletId: true,
         createdAt: true,
         dashboard_config: true,
         email: true,
@@ -65,7 +71,15 @@ export class UsersService {
       include: {
         outlet: {
           select: {
+            id: true,
             restaurantId: true,
+          },
+        },
+        customRole: {
+          select: {
+            id: true,
+            name: true,
+            permissions: true,
           },
         },
       },
@@ -75,8 +89,17 @@ export class UsersService {
   async findById(id: string) {
     return this.prisma.user.findUnique({
       where: { id },
-      include: { outlet: { select: { restaurantId: true } } },
+      include: {
+        outlet: { select: { id: true, restaurantId: true } },
+        customRole: { select: { id: true, name: true, permissions: true } },
+      },
     });
+  }
+
+  async findCustomRoleById(id: string) {
+    const role = await this.prisma.customRole.findUnique({ where: { id } });
+    if (!role) throw new NotFoundException('Custom role not found');
+    return role;
   }
 
   async updatePassword(id: string, hash: string) {
@@ -109,6 +132,7 @@ export class UsersService {
         user_id: true,
         role: true,
         restaurantId: true,
+        outletId: true,
         email: true,
         phone: true,
         dashboard_config: true,
@@ -123,6 +147,10 @@ export class UsersService {
       data.password_hash = await bcrypt.hash(dto.password, 10);
     }
     delete data.password;
+    if (dto.userId) {
+      data.user_id = dto.userId.trim();
+      delete data.userId;
+    }
 
     return this.prisma.user.update({
       where: { id },
@@ -132,6 +160,8 @@ export class UsersService {
         name: true,
         user_id: true,
         role: true,
+        restaurantId: true,
+        outletId: true,
         customRoleId: true,
         is_active: true,
         dashboard_config: true,
@@ -143,7 +173,6 @@ export class UsersService {
     return this.prisma.user.delete({ where: { id } });
   }
 
-  // --- Custom Roles ---
   async getCustomRoles(restaurantId: string) {
     return this.prisma.customRole.findMany({
       where: { restaurantId },

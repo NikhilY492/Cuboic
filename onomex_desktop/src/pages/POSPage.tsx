@@ -16,7 +16,8 @@ interface MenuItem {
   id: string
   name: string
   price: number
-  isAvailable: boolean
+  is_available?: boolean
+  isAvailable?: boolean
   categoryId?: string
   category?: { id: string; name: string }
   emoji?: string
@@ -24,7 +25,9 @@ interface MenuItem {
 
 interface RestaurantTable {
   id: string
-  tableNumber: number | string
+  table_number?: string
+  tableNumber?: number | string
+  is_active?: boolean
   capacity?: number
   status?: string
 }
@@ -84,18 +87,24 @@ export default function POSPage() {
 
   useEffect(() => {
     const loadPosData = async () => {
+      const rId = user?.restaurantId
+      if (!rId) {
+        setLoading(false)
+        return
+      }
       setLoading(true)
       try {
-        const rId = user?.restaurantId
         const [menuRes, catRes, tblRes] = await Promise.allSettled([
-          apiClient.get('/menu/admin'),
-          apiClient.get('/categories'),
-          rId ? apiClient.get(`/restaurants/${rId}/tables`) : Promise.resolve({ data: [] }),
+          apiClient.get(`/menu/admin?restaurantId=${rId}`),
+          apiClient.get(`/categories?restaurantId=${rId}`),
+          apiClient.get(`/restaurants/${rId}/tables`),
         ])
         if (menuRes.status === 'fulfilled') setMenu(menuRes.value.data || [])
         if (catRes.status === 'fulfilled') setCategories(catRes.value.data || [])
         if (tblRes.status === 'fulfilled') {
-          const tblList: RestaurantTable[] = tblRes.value.data || []
+          const tblList: RestaurantTable[] = (tblRes.value.data || []).filter(
+            (t: RestaurantTable) => t.is_active ?? true
+          )
           setTables(tblList)
           const paramTableId = searchParams.get('tableId')
           if (paramTableId && tblList.some((t) => t.id === paramTableId)) {
@@ -129,7 +138,6 @@ export default function POSPage() {
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase()
     return menu.filter((item) => {
-      if (item.isAvailable === false) return false
       const itemCatId = item.categoryId || item.category?.id || 'uncategorized'
       if (activeCat !== 'ALL' && itemCatId !== activeCat) return false
       if (q && !item.name.toLowerCase().includes(q)) return false
@@ -159,6 +167,11 @@ export default function POSPage() {
   }, [cart])
 
   const addToCart = (item: MenuItem) => {
+    const avail = item.is_available ?? item.isAvailable ?? true
+    if (!avail) {
+      toast.error(`${item.name} is currently unavailable`)
+      return
+    }
     setCart((prev) => {
       const idx = prev.findIndex((c) => c.itemId === item.id)
       if (idx >= 0) {
@@ -204,15 +217,23 @@ export default function POSPage() {
     }
     setSubmitting(true)
     try {
+      let tableId = selectedTableId
+      if (orderType !== 'DineIn') {
+        const takeawayTable = tables.find((t) => {
+          const num = String(t.table_number ?? t.tableNumber ?? '').toLowerCase()
+          return num === 'takeaway' || num === 'delivery'
+        })
+        tableId = takeawayTable?.id ?? tables[0]?.id ?? ''
+      }
+
       const payload = {
         restaurantId: user?.restaurantId,
         outletId: user?.outletId,
-        tableId: orderType === 'DineIn' ? selectedTableId : undefined,
+        tableId,
         customerSessionId: `pos-${Date.now()}`,
         orderType,
         items: cart.map((c) => ({ itemId: c.itemId, quantity: c.quantity })),
         paymentStatus: 'Paid',
-        paymentMethod: payMethod,
       }
 
       const res = await apiClient.post('/orders', payload)
@@ -228,7 +249,10 @@ export default function POSPage() {
           total: subtotal,
           status: 'Pending',
           table: activeTable
-            ? { id: activeTable.id, table_number: String(activeTable.tableNumber) }
+            ? {
+                id: activeTable.id,
+                table_number: String(activeTable.table_number ?? activeTable.tableNumber ?? ''),
+              }
             : null,
           items: cart.map((c) => ({
             name: c.name,
@@ -272,7 +296,11 @@ export default function POSPage() {
               <PosIcon name="dine" size={20} />
               <div>
                 <small>Selected Table</small>
-                <b>{activeTable ? `Table ${activeTable.tableNumber}` : 'Tap to choose table'}</b>
+                <b>
+                  {activeTable
+                    ? `Table ${activeTable.table_number ?? activeTable.tableNumber}`
+                    : 'Tap to choose table'}
+                </b>
               </div>
             </span>
             <PosIcon name="chev" size={18} />
@@ -371,7 +399,7 @@ export default function POSPage() {
                   className={activeCat === 'ALL' ? 'on' : ''}
                   onClick={() => setActiveCat('ALL')}
                 >
-                  All Items ({menu.filter((m) => m.isAvailable !== false).length})
+                  All Items ({menu.length})
                 </button>
                 {categories.map((c) => (
                   <button
@@ -405,17 +433,23 @@ export default function POSPage() {
                     <div className="ig">
                       {section.items.map((item) => {
                         const qty = cartMap.get(item.id) || 0
+                        const avail = item.is_available ?? item.isAvailable ?? true
                         return (
                           <button
                             key={item.id}
                             type="button"
                             className={`it ${qty > 0 ? 'sel' : ''}`}
+                            style={!avail ? { opacity: 0.55 } : undefined}
                             onClick={() => addToCart(item)}
                           >
                             <div style={{ fontSize: 26 }}>{item.emoji || guessDishEmoji(item.name)}</div>
                             <b>{item.name}</b>
                             <span className="pr">₹{Number(item.price || 0).toFixed(0)}</span>
-                            {qty > 0 && <small>{qty} added</small>}
+                            {!avail ? (
+                              <small style={{ color: 'var(--rd)' }}>Out of stock</small>
+                            ) : qty > 0 ? (
+                              <small>{qty} added</small>
+                            ) : null}
                           </button>
                         )
                       })}
@@ -446,7 +480,7 @@ export default function POSPage() {
               <option value="">Pick Table</option>
               {tables.map((t) => (
                 <option key={t.id} value={t.id}>
-                  Table {t.tableNumber} {t.status === 'Occupied' ? '(Busy)' : ''}
+                  Table {t.table_number ?? t.tableNumber} {t.status === 'Occupied' ? '(Busy)' : ''}
                 </option>
               ))}
             </select>
@@ -560,7 +594,7 @@ export default function POSPage() {
         <span>
           {totalItems} item{totalItems === 1 ? '' : 's'} · ₹{subtotal.toFixed(0)}
         </span>
-        <span>View Bill →</span>
+        <span>View Bill</span>
       </button>
 
       {/* Touch Table Selector Modal Sheet */}
@@ -593,7 +627,7 @@ export default function POSPage() {
                       setTableSheetOpen(false)
                     }}
                   >
-                    <b>T{t.tableNumber}</b>
+                    <b>T{t.table_number ?? t.tableNumber}</b>
                     <small>{isSel ? 'Selected' : isOcc ? 'Occupied' : 'Free'}</small>
                   </button>
                 )

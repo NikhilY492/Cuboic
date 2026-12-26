@@ -19,25 +19,44 @@ export interface MenuItem {
 export interface Restaurant {
     id: string;
     name: string;
-    slug: string;
+    slug?: string;
     paymentStrategy?: 'PayPerOrder' | 'PayAtEnd';
+    activeOutletId?: string | null;
     settings?: { tax_percentage: number };
-    tables?: Array<{ id: string; table_number: string; is_active?: boolean; is_occupied?: boolean }>;
-    latitude?: number;
-    longitude?: number;
+    tables?: Array<{
+        id: string;
+        outletId?: string | null;
+        table_number: string;
+        is_active?: boolean;
+        is_occupied?: boolean;
+    }>;
+    latitude?: number | null;
+    longitude?: number | null;
     geofenceEnabled?: boolean;
     geofenceRadius?: number;
 }
 
-export const getRestaurant = (id: string) =>
-    api.get<Restaurant>(`/restaurants/${id}`).then(r => r.data);
+export const getRestaurant = (id: string, outletId?: string) =>
+    api
+        .get<Restaurant>(`/restaurants/${id}`, {
+            params: outletId ? { outletId } : undefined,
+        })
+        .then(r => r.data);
 
 export const getCategories = (restaurantId: string) =>
-    api.get<Category[]>('/categories', { params: { restaurantId: restaurantId } }).then(r => r.data);
+    api.get<Category[]>('/categories', { params: { restaurantId } }).then(r => r.data);
 
-export const getMenuItems = (restaurantId: string, categoryId?: string) =>
+export const getMenuItems = (
+    restaurantId: string,
+    categoryId?: string,
+    outletId?: string,
+) =>
     api
         .get<MenuItem[]>('/menu', {
-            params: { restaurantId: restaurantId, ...(categoryId ? { categoryId: categoryId } : {}) },
+            params: {
+                restaurantId,
+                ...(categoryId ? { categoryId } : {}),
+                ...(outletId ? { outletId } : {}),
+            },
         })
         .then(r => r.data);

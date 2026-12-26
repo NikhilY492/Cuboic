@@ -121,14 +121,29 @@ describe('AuthService', () => {
       expect(result.user.restaurantId).toBeNull();
     });
 
-    it('JWT payload includes sub, userId, role, restaurantId', () => {
+    it('JWT payload includes sub, userId, role, restaurantId, outletId, and permissions', () => {
       service.login(mockUser);
-      expect(jwtService.sign).toHaveBeenCalledWith({
-        sub: 'user-uuid-1',
-        userId: 'john.doe',
-        role: 'Manager',
-        restaurantId: 'rest-1',
-      });
+      expect(jwtService.sign).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sub: 'user-uuid-1',
+          userId: 'john.doe',
+          role: 'Manager',
+          restaurantId: 'rest-1',
+          outletId: null,
+          permissions: expect.arrayContaining(['ManageOrders', 'SettlePayments']),
+        }),
+      );
+    });
+
+    it('uses CustomRole permissions when assigned instead of role defaults', () => {
+      const userWithCustom = {
+        ...mockUser,
+        role: 'Kitchen',
+        customRoleId: 'cr-1',
+        customRole: { id: 'cr-1', name: 'Lead Chef', permissions: ['ManageOrders', 'ManageMenu'] },
+      };
+      const result = service.login(userWithCustom);
+      expect(result.user.permissions).toEqual(['ManageOrders', 'ManageMenu']);
     });
   });
 

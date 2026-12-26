@@ -47,6 +47,11 @@ enum OrderStatus {
   Cancelled
 }
 
+enum OrderType {
+  DineIn
+  Takeaway
+}
+
 enum RobotStatus {
   Idle
   Assigned
@@ -75,6 +80,13 @@ enum PaymentStatus {
   Failed
 }
 
+enum PaymentMethod {
+  Cash
+  Card
+  UPI
+  Gateway
+}
+
 enum StockTransactionType {
   StockIn
   StockOut
@@ -88,20 +100,26 @@ enum PaymentStrategy {
   PayAtEnd
 }
 
+enum TableSessionStatus {
+  Active
+  Closed
+  Expired
+}
+
 // ── Models ─────────────────────────────────────────────────────────────────
 
 model SystemAlert {
   id           String        @id @default(cuid())
   severity     AlertSeverity @default(INFO)
-  source       String        // e.g., "RobotService", "PaymentGateway"
+  source       String
   message      String
-  details      Json?         // Extended logs, stack traces, or payload samples
-  restaurantId String?       // Link to specific restaurant if applicable
-  robotId      String?       // Link to specific robot if applicable
+  details      Json?
+  restaurantId String?
+  robotId      String?
   isResolved   Boolean       @default(false)
   createdAt    DateTime      @default(now())
 
-  restaurant   Restaurant?   @relation(fields: [restaurantId], references: [id])
+  restaurant Restaurant? @relation(fields: [restaurantId], references: [id])
 }
 
 model Restaurant {
@@ -116,17 +134,16 @@ model Restaurant {
   contactNumber   String?
   email           String?
   currency        String          @default("INR")
-  latitude        Float?          // Restaurant GPS latitude
-  longitude       Float?          // Restaurant GPS longitude
-  geofenceEnabled Boolean         @default(false)
-  geofenceRadius  Float           @default(25)  // metres (default 25 m)
+  countryCode     String          @default("+91")
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 
   tables        Table[]
   categories    Category[]
   menuItems     MenuItem[]
+  ingredients   Ingredient[]
   users         User[]
+  customers     Customer[]
   robots        Robot[]
   orders        Order[]
   deliveries    Delivery[]
@@ -141,17 +158,51 @@ model Restaurant {
   customRoles   CustomRole[]
 }
 
+model Outlet {
+  id              String   @id @default(cuid())
+  restaurantId    String
+  name            String
+  address         String?
+  contactNumber   String?
+  managerId       String?
+  timezone        String   @default("Asia/Kolkata")
+  latitude        Float?
+  longitude       Float?
+  geofenceEnabled Boolean  @default(false)
+  geofenceRadius  Float    @default(25)
+  is_active       Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  restaurant      Restaurant       @relation(fields: [restaurantId], references: [id])
+  tables          Table[]
+  tableSessions   TableSession[]
+  robots          Robot[]
+  deliveries      Delivery[]
+  printers        Printer[]
+  printLogs       PrintLog[]
+  outletMenuItems OutletMenuItem[]
+  inventoryItems  InventoryItem[]
+  users           User[]
+  orders          Order[]
+  platformFees    PlatformFee[]
+  auditLogs       AuditLog[]
+}
+
 model Table {
   id           String  @id @default(cuid())
   restaurantId String
+  outletId     String?
   table_number String
   is_active    Boolean @default(true)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
-  orders     Order[]
+  restaurant    Restaurant     @relation(fields: [restaurantId], references: [id])
+  outlet        Outlet?        @relation(fields: [outletId], references: [id])
+  orders        Order[]
   tableSessions TableSession[]
 }
 
@@ -183,27 +234,45 @@ model MenuItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
-  category   Category   @relation(fields: [categoryId], references: [id])
-  recipe     Recipe?
+  restaurant      Restaurant       @relation(fields: [restaurantId], references: [id])
+  category        Category         @relation(fields: [categoryId], references: [id])
+  recipe          Recipe?
+  outletOverrides OutletMenuItem[]
+  orderItems      OrderItem[]
+}
+
+model OutletMenuItem {
+  id          String   @id @default(cuid())
+  outletId    String
+  menuItemId  String
+  price       Float?
+  isAvailable Boolean?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  outlet   Outlet   @relation(fields: [outletId], references: [id], onDelete: Cascade)
+  menuItem MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+
+  @@unique([outletId, menuItemId])
 }
 
 model User {
-  id            String   @id @default(cuid())
-  restaurantId  String?
-  outletId      String?
-  name          String
-  user_id       String   @unique
-  password_hash String
-  role          UserRole @default(Staff)
-  customRoleId  String?
-  is_active     Boolean  @default(true)
-  failedLoginAttempts Int @default(0)
-  lockUntil DateTime?
-  email         String?
-  phone         String?
-  dashboard_config Json @default("[\"Pending\",\"Preparing\",\"Completed\",\"Robots\"]")
-  image_url     String?
+  id                  String    @id @default(cuid())
+  restaurantId        String?
+  outletId            String?
+  name                String
+  user_id             String    @unique
+  password_hash       String
+  role                UserRole  @default(Staff)
+  customRoleId        String?
+  is_active           Boolean   @default(true)
+  failedLoginAttempts Int       @default(0)
+  lockUntil           DateTime?
+  email               String?
+  phone               String?
+  dashboard_config    Json      @default("[\"Pending\",\"Preparing\",\"Completed\",\"Robots\"]")
+  image_url           String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -214,17 +283,21 @@ model User {
 }
 
 model Customer {
-  id        String   @id @default(cuid())
-  phone     String   @unique
-  name      String
-  
+  id           String   @id @default(cuid())
+  restaurantId String?
+  phone        String
+  name         String
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
-  
-  orders    Order[]
+
+  restaurant Restaurant? @relation(fields: [restaurantId], references: [id])
+  orders     Order[]
+
+  @@unique([restaurantId, phone])
+  @@index([phone])
 }
 
-// items stored as Json: [{item_id, name, unit_price, quantity}]
 model Order {
   id                  String      @id @default(cuid())
   restaurantId        String
@@ -232,9 +305,8 @@ model Order {
   tableId             String
   sessionId           String?
   customerId          String?
-  customer_session_id String
-  orderType           String      @default("DineIn") // DineIn, Takeaway, Delivery
-  items               Json
+  customer_session_id String?
+  orderType           OrderType   @default(DineIn)
   subtotal            Float
   tax                 Float
   total               Float
@@ -243,17 +315,39 @@ model Order {
   version             Int         @default(0)
   kotPrinted          Boolean     @default(false)
   kotPrintedAt        DateTime?
+  receiptPrinted      Boolean     @default(false)
+  receiptPrintedAt    DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  restaurant   Restaurant   @relation(fields: [restaurantId], references: [id])
-  outlet       Outlet?      @relation(fields: [outletId], references: [id])
-  table        Table        @relation(fields: [tableId], references: [id])
-  session      TableSession? @relation(fields: [sessionId], references: [id])
-  customer     Customer?    @relation(fields: [customerId], references: [id])
-  payment      Payment?
-  platformFee  PlatformFee?
+  restaurant  Restaurant    @relation(fields: [restaurantId], references: [id])
+  outlet      Outlet?       @relation(fields: [outletId], references: [id])
+  table       Table         @relation(fields: [tableId], references: [id])
+  session     TableSession? @relation(fields: [sessionId], references: [id])
+  customer    Customer?     @relation(fields: [customerId], references: [id])
+  orderItems  OrderItem[]
+  payment     Payment?
+  platformFee PlatformFee?
+}
+
+model OrderItem {
+  id          String  @id @default(cuid())
+  orderId     String
+  menuItemId  String
+  name        String
+  unitPrice   Float
+  quantity    Int
+  isDelivered Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem MenuItem @relation(fields: [menuItemId], references: [id])
+
+  @@index([orderId])
+  @@index([menuItemId])
 }
 
 // cabinets stored as Json: [{id, status}]
@@ -261,6 +355,7 @@ model Order {
 model Robot {
   id                String      @id @default(cuid())
   restaurantId      String
+  outletId          String?
   name              String
   secretKey         String
   status            RobotStatus @default(Idle)
@@ -269,20 +364,24 @@ model Robot {
   isOnline          Boolean     @default(false)
   lastSeen          DateTime?
   battery           Float       @default(100)
+  speed             Float       @default(0)
   location          Json        @default("{\"x\":0,\"y\":0}")
   cabinets          Json        @default("[{\"id\":\"C1\",\"status\":\"Free\"},{\"id\":\"C2\",\"status\":\"Free\"},{\"id\":\"C3\",\"status\":\"Free\"}]")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  restaurant  Restaurant      @relation(fields: [restaurantId], references: [id])
+  restaurant  Restaurant       @relation(fields: [restaurantId], references: [id])
+  outlet      Outlet?          @relation(fields: [outletId], references: [id])
   telemetries RobotTelemetry[]
+  deliveries  Delivery[]
 }
 
-// stops stored as Json: [{order_id, table_id, cabinets, sequence, status, delivered_at?}]
+// stops stored as Json: [{orderId, tableId, cabinets, sequence, status, deliveredAt?}]
 model Delivery {
   id           String         @id @default(cuid())
   restaurantId String
+  outletId     String?
   robotId      String
   stops        Json
   status       DeliveryStatus @default(InTransit)
@@ -291,14 +390,15 @@ model Delivery {
   updatedAt DateTime @updatedAt
 
   restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  outlet     Outlet?    @relation(fields: [outletId], references: [id])
+  robot      Robot      @relation(fields: [robotId], references: [id])
 }
-
 
 model Payment {
   id             String        @id @default(cuid())
   orderId        String        @unique
   amount         Float
-  method         String
+  method         PaymentMethod @default(Cash)
   status         PaymentStatus @default(Pending)
   transaction_id String?
 
@@ -309,16 +409,19 @@ model Payment {
 }
 
 model PlatformFee {
-  id           String   @id @default(cuid())
+  id           String  @id @default(cuid())
   restaurantId String
-  orderId      String   @unique
-  amount       Float    @default(5)
-  isPaid       Boolean  @default(false)
+  outletId     String?
+  orderId      String  @unique
+  amount       Float   @default(5)
+  isPaid       Boolean @default(false)
+  isVoided     Boolean @default(false)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  outlet     Outlet?    @relation(fields: [outletId], references: [id])
   order      Order      @relation(fields: [orderId], references: [id])
 }
 
@@ -326,6 +429,7 @@ model RobotTelemetry {
   id       String      @id @default(cuid())
   robotId  String
   battery  Float
+  speed    Float?
   location Json
   status   RobotStatus
 
@@ -334,44 +438,46 @@ model RobotTelemetry {
   robot Robot @relation(fields: [robotId], references: [id])
 }
 
-// ── Phase 1 Inventory & Recipe Models ─────────────────────────────────────
+// ── Inventory & Recipe Models ──────────────────────────────────────────────
 
-model Outlet {
-  id           String   @id @default(cuid())
+model Ingredient {
+  id           String @id @default(cuid())
   restaurantId String
   name         String
-  address      String?
-  contactNumber String?
-  managerId    String?
-  is_active    Boolean  @default(true)
+  unit         String
+  category     String @default("General")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  restaurant     Restaurant      @relation(fields: [restaurantId], references: [id])
-  inventoryItems InventoryItem[]
-  users          User[]
-  orders         Order[]
+  restaurant        Restaurant         @relation(fields: [restaurantId], references: [id])
+  recipeIngredients RecipeIngredient[]
+  inventoryItems    InventoryItem[]
+
+  @@unique([restaurantId, name])
 }
 
 model InventoryItem {
-  id            String   @id @default(cuid())
+  id            String  @id @default(cuid())
   outletId      String
+  ingredientId  String?
   name          String
-  unit          String   // kg, l, g, ml, pcs
-  category      String   @default("General") // Vegetables, Meat, Dairy, DryGoods
-  currentStock  Float    @default(0)
-  reservedStock Float    @default(0)
-  costPerUnit   Float    @default(0)
-  reorderLevel  Float    @default(10)
-  leadTimeDays  Float    @default(2)
+  unit          String
+  category      String  @default("General")
+  currentStock  Float   @default(0)
+  reservedStock Float   @default(0)
+  costPerUnit   Float   @default(0)
+  reorderLevel  Float   @default(10)
+  leadTimeDays  Float   @default(2)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  outlet            Outlet             @relation(fields: [outletId], references: [id])
-  transactions      StockTransaction[]
-  recipeIngredients RecipeIngredient[]
+  outlet       Outlet             @relation(fields: [outletId], references: [id])
+  ingredient   Ingredient?        @relation(fields: [ingredientId], references: [id])
+  transactions StockTransaction[]
+
+  @@index([outletId, ingredientId])
 }
 
 model Recipe {
@@ -382,20 +488,20 @@ model Recipe {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  menuItem    MenuItem          @relation(fields: [menuItemId], references: [id])
+  menuItem    MenuItem           @relation(fields: [menuItemId], references: [id])
   ingredients RecipeIngredient[]
 }
 
 model RecipeIngredient {
-  id              String @id @default(cuid())
-  recipeId        String
-  inventoryItemId String
-  quantity        Float  // Amount of inventory item per 1 unit of menu item
+  id           String @id @default(cuid())
+  recipeId     String
+  ingredientId String
+  quantity     Float
 
-  recipe        Recipe        @relation(fields: [recipeId], references: [id])
-  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id])
+  recipe     Recipe     @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id])
 
-  @@unique([recipeId, inventoryItemId])
+  @@unique([recipeId, ingredientId])
 }
 
 model StockTransaction {
@@ -404,9 +510,9 @@ model StockTransaction {
   outletId        String
   type            StockTransactionType
   quantity        Float
-  costPerUnit     Float?               // Recorded cost at time of transaction
-  referenceType   String?              // e.g. "Order", "Supplier"
-  referenceId     String?              // OrderID or supplier reference
+  costPerUnit     Float?
+  referenceType   String?
+  referenceId     String?
   notes           String?
 
   createdAt DateTime @default(now())
@@ -415,19 +521,22 @@ model StockTransaction {
 }
 
 model TableSession {
-  id             String   @id @default(cuid())
+  id             String             @id @default(cuid())
   restaurantId   String
+  outletId       String?
   tableId        String
-  status         String   @default("Active") // Active, Closed, Expired
-  lastActivityAt DateTime @default(now())
-  createdAt      DateTime @default(now())
+  status         TableSessionStatus @default(Active)
+  lastActivityAt DateTime           @default(now())
+  createdAt      DateTime           @default(now())
   closedAt       DateTime?
 
-  orders         Order[]
-  restaurant     Restaurant @relation(fields: [restaurantId], references: [id])
-  table          Table      @relation(fields: [tableId], references: [id])
+  orders     Order[]
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  outlet     Outlet?    @relation(fields: [outletId], references: [id])
+  table      Table      @relation(fields: [tableId], references: [id])
 
   @@index([restaurantId])
+  @@index([outletId])
   @@index([tableId])
   @@index([status])
 }
@@ -435,17 +544,20 @@ model TableSession {
 model AuditLog {
   id           String   @id @default(cuid())
   restaurantId String
+  outletId     String?
   userId       String
   action       String
   details      Json
   createdAt    DateTime @default(now())
 
   restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  outlet     Outlet?    @relation(fields: [outletId], references: [id])
 }
 
 model Printer {
   id             String         @id @default(cuid())
   restaurantId   String
+  outletId       String?
   name           String
   type           PrinterType    @default(KITCHEN)
   connectionType ConnectionType @default(LAN)
@@ -455,35 +567,38 @@ model Printer {
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
 
-  restaurant     Restaurant     @relation(fields: [restaurantId], references: [id])
-  printLogs      PrintLog[]
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  outlet     Outlet?    @relation(fields: [outletId], references: [id])
+  printLogs  PrintLog[]
 }
 
 model PrintLog {
-  id           String      @id @default(cuid())
+  id           String   @id @default(cuid())
   restaurantId String
+  outletId     String?
   printerId    String
   orderId      String?
-  printType    String      // KOT, BILL, TEST
+  printType    String
   success      Boolean
   errorMessage String?
-  printedAt    DateTime    @default(now())
+  printedAt    DateTime @default(now())
 
-  restaurant   Restaurant  @relation(fields: [restaurantId], references: [id])
-  printer      Printer     @relation(fields: [printerId], references: [id])
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  outlet     Outlet?    @relation(fields: [outletId], references: [id])
+  printer    Printer    @relation(fields: [printerId], references: [id])
 }
 
 model RestaurantSettings {
-  id           String   @id @default(cuid())
-  restaurantId String   @unique
-  orderSettings Json    @default("{}")
-  paymentSettings Json  @default("{}")
-  notificationSettings Json @default("{}")
-  themeSettings Json    @default("{}")
-  integrations Json     @default("{}")
-  
-  updatedAt    DateTime @updatedAt
-  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  id                   String   @id @default(cuid())
+  restaurantId         String   @unique
+  orderSettings        Json     @default("{}")
+  paymentSettings      Json     @default("{}")
+  notificationSettings Json     @default("{}")
+  themeSettings        Json     @default("{}")
+  integrations         Json     @default("{}")
+
+  updatedAt  DateTime   @updatedAt
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
 }
 
 model CustomRole {
@@ -491,10 +606,10 @@ model CustomRole {
   restaurantId String
   name         String
   permissions  Json     @default("[]")
-  
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-  
-  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
-  users        User[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  users      User[]
 }

@@ -4,6 +4,7 @@ import ProvisionPage from './pages/ProvisionPage'
 import DashboardPage from './pages/DashboardPage'
 import POSPage from './pages/POSPage'
 import OrdersPage from './pages/OrdersPage'
+import DeliveriesPage from './pages/DeliveriesPage'
 import InventoryPage from './pages/InventoryPage'
 import RecipesPage from './pages/RecipesPage'
 import CustomersPage from './pages/CustomersPage'
@@ -71,6 +72,7 @@ function App() {
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/pos" element={<POSPage />} />
         <Route path="/orders" element={<OrdersPage />} />
+        <Route path="/deliveries" element={<DeliveriesPage />} />
         <Route path="/inventory" element={<InventoryPage />} />
         <Route path="/recipes" element={<RecipesPage />} />
         <Route path="/customers" element={<CustomersPage />} />

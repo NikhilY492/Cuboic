@@ -192,7 +192,16 @@ export class AnalyticsService {
         status: { not: 'Cancelled' },
         createdAt: { gte: start, lte: end },
       },
-      select: { items: true },
+      select: {
+        orderItems: {
+          select: {
+            menuItemId: true,
+            name: true,
+            unitPrice: true,
+            quantity: true,
+          },
+        },
+      },
     });
 
     const itemStats: Record<
@@ -201,21 +210,19 @@ export class AnalyticsService {
     > = {};
 
     orders.forEach((order) => {
-      const items = order.items as any[];
-      if (Array.isArray(items)) {
-        items.forEach((item) => {
-          if (!itemStats[item.item_id]) {
-            itemStats[item.item_id] = {
-              name: item.name,
-              quantity: 0,
-              revenue: 0,
-            };
-          }
-          itemStats[item.item_id].quantity += item.quantity || 1;
-          itemStats[item.item_id].revenue +=
-            (item.quantity || 1) * (item.unit_price || 0);
-        });
-      }
+      const items = order.orderItems ?? [];
+      items.forEach((item) => {
+        if (!itemStats[item.menuItemId]) {
+          itemStats[item.menuItemId] = {
+            name: item.name,
+            quantity: 0,
+            revenue: 0,
+          };
+        }
+        itemStats[item.menuItemId].quantity += item.quantity || 1;
+        itemStats[item.menuItemId].revenue +=
+          (item.quantity || 1) * (item.unitPrice || 0);
+      });
     });
 
     // Match with actual categories from MenuItems

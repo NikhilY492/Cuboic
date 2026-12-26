@@ -1,90 +1,98 @@
-import { useState, useEffect, useCallback } from 'react';
-import { apiClient } from '../api/apiClient';
-import toast from 'react-hot-toast';
+import { useState, useEffect, useCallback } from 'react'
+import { apiClient } from '../api/apiClient'
+import toast from 'react-hot-toast'
 
-export type MutationType = 'UPDATE_STATUS' | 'MARK_PAID_BULK';
+export type MutationType = 'UPDATE_STATUS' | 'MARK_PAID_BULK'
 
 export interface QueuedMutation {
-  id: string;
-  type: MutationType;
-  payload: any;
-  version?: number;
-  timestamp: number;
+  id: string
+  type: MutationType
+  payload: any
+  version?: number
+  timestamp: number
 }
 
-const QUEUE_KEY = 'onomex_desktop_mutation_queue';
+export interface ConflictRecord {
+  id: string
+  type: MutationType
+  payload: any
+  message: string
+  timestamp: number
+}
+
+const QUEUE_KEY = 'onomex_desktop_mutation_queue'
+const listeners = new Set<() => void>()
+let isDraining = false
+
+function readStoredQueue(): QueuedMutation[] {
+  try {
+    const stored = localStorage.getItem(QUEUE_KEY)
+    return stored ? JSON.parse(stored) : []
+  } catch {
+    return []
+  }
+}
+
+function writeStoredQueue(next: QueuedMutation[]) {
+  localStorage.setItem(QUEUE_KEY, JSON.stringify(next))
+  listeners.forEach((fn) => fn())
+}
 
 export function useMutationQueue(onSyncSuccess?: () => void) {
-  const [queue, setQueue] = useState<QueuedMutation[]>([]);
-  const [isOnline, setIsOnline] = useState(navigator.onLine);
-  const [syncing, setSyncing] = useState(false);
+  const [queue, setQueue] = useState<QueuedMutation[]>(readStoredQueue)
+  const [conflicts, setConflicts] = useState<ConflictRecord[]>([])
+  const [isOnline, setIsOnline] = useState(navigator.onLine)
 
   useEffect(() => {
-    const stored = localStorage.getItem(QUEUE_KEY);
-    if (stored) {
-      try {
-        setQueue(JSON.parse(stored));
-      } catch (e) {
-        setQueue([]);
-      }
-    }
+    const syncFromStorage = () => setQueue(readStoredQueue())
+    listeners.add(syncFromStorage)
 
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
+    const handleOnline = () => setIsOnline(true)
+    const handleOffline = () => setIsOnline(false)
 
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline)
+    window.addEventListener('offline', handleOffline)
 
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
-
-  useEffect(() => {
-    localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
-  }, [queue]);
-
+      listeners.delete(syncFromStorage)
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('offline', handleOffline)
+    }
+  }, [])
 
   const enqueue = useCallback((type: MutationType, payload: any, version?: number) => {
     const mutation: QueuedMutation = {
-      id: Math.random().toString(36).substring(7),
+      id: Math.random().toString(36).substring(2, 9),
       type,
       payload,
       version,
       timestamp: Date.now(),
-    };
-
-    setQueue(prev => {
-      const isDuplicate = prev.some(
-        m => m.type === type && JSON.stringify(m.payload) === JSON.stringify(payload)
-      );
-      if (isDuplicate) return prev;
-      return [...prev, mutation];
-    });
-
-    if (!navigator.onLine) {
-        toast.error('Offline. Action saved to queue.', { icon: '📡', id: 'offline-toast' });
     }
 
-    return mutation;
-  }, []);
+    const current = readStoredQueue()
+    const isDuplicate = current.some(
+      (m) => m.type === type && JSON.stringify(m.payload) === JSON.stringify(payload)
+    )
+    if (!isDuplicate) {
+      writeStoredQueue([...current, mutation])
+    }
 
-  const drain = useCallback(async (onSyncSuccess?: () => void) => {
-    if (!navigator.onLine || syncing) return;
-    
-    const stored = localStorage.getItem(QUEUE_KEY);
-    if (!stored) return;
-    let currentQueue: QueuedMutation[] = [];
-    try {
-      currentQueue = JSON.parse(stored);
-    } catch (e) { return; }
+    if (!navigator.onLine) {
+      toast.error('Offline. Action saved to queue.', { icon: '📡', id: 'offline-toast' })
+    }
 
-    if (currentQueue.length === 0) return;
+    return mutation
+  }, [])
 
-    setSyncing(true);
-    let conflictCount = 0;
-    let successCount = 0;
+  const drain = useCallback(async (cb?: () => void) => {
+    if (!navigator.onLine || isDraining) return
+
+    const currentQueue = readStoredQueue()
+    if (currentQueue.length === 0) return
+
+    isDraining = true
+    const newConflicts: ConflictRecord[] = []
+    let successCount = 0
 
     for (const m of currentQueue) {
       try {
@@ -92,45 +100,61 @@ export function useMutationQueue(onSyncSuccess?: () => void) {
           await apiClient.patch(`/orders/${m.payload.orderId}/status`, {
             status: m.payload.status,
             version: m.version,
-          });
+          })
         } else if (m.type === 'MARK_PAID_BULK') {
           await apiClient.patch('/orders/mark-paid-bulk', {
             orderIds: m.payload.orderIds,
-          }, { params: { restaurantId: m.payload.restaurantId } });
+          })
         }
 
-        setQueue(prev => prev.filter(q => q.id !== m.id));
-        successCount++;
+        writeStoredQueue(readStoredQueue().filter((q) => q.id !== m.id))
+        successCount++
       } catch (e: any) {
-        const status = e.response?.status;
+        const status = e.response?.status
         if (status === 409) {
-          setQueue(prev => prev.filter(q => q.id !== m.id));
-          conflictCount++;
+          const msg =
+            e.response?.data?.message ||
+            `Version conflict on ${m.type} (${m.payload?.orderId || 'bulk'}): order was updated elsewhere.`
+          newConflicts.push({
+            id: m.id,
+            type: m.type,
+            payload: m.payload,
+            message: msg,
+            timestamp: Date.now(),
+          })
+          writeStoredQueue(readStoredQueue().filter((q) => q.id !== m.id))
         } else if (status >= 400 && status < 500) {
-          setQueue(prev => prev.filter(q => q.id !== m.id));
-          console.error('Unrecoverable error in queue:', e);
+          writeStoredQueue(readStoredQueue().filter((q) => q.id !== m.id))
+          toast.error(e.response?.data?.message || `Queued action rejected (${status})`)
         } else {
-          // Network error or 5xx, keep in queue
-          break;
+          break
         }
       }
     }
 
-    setSyncing(false);
+    isDraining = false
 
-    if (conflictCount > 0) {
-      toast.error(`${conflictCount} change(s) failed. Order was modified elsewhere.`);
-      if (onSyncSuccess) onSyncSuccess(); // Still want to reload data to get true state
+    if (newConflicts.length > 0) {
+      setConflicts((prev) => [...newConflicts, ...prev])
+      toast.error(
+        `${newConflicts.length} queued change(s) conflicted with newer server state — please review refreshed orders.`,
+        { duration: 6000 }
+      )
+      if (cb) cb()
     } else if (successCount > 0) {
-      if (onSyncSuccess) onSyncSuccess();
+      if (cb) cb()
     }
-  }, [syncing]);
+  }, [])
 
   useEffect(() => {
-    if (isOnline) {
-      drain(onSyncSuccess);
+    if (isOnline && queue.length > 0) {
+      drain(onSyncSuccess)
     }
-  }, [isOnline, drain, queue.length, onSyncSuccess]);
+  }, [isOnline, drain, queue.length, onSyncSuccess])
 
-  return { queue, enqueue, drain, isOnline };
+  const dismissConflict = useCallback((id: string) => {
+    setConflicts((prev) => prev.filter((c) => c.id !== id))
+  }, [])
+
+  return { queue, conflicts, dismissConflict, enqueue, drain, isOnline }
 }

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
-import { io } from 'socket.io-client'
+import { OrderStatus, SocketEvents } from '@onomex/shared'
 import { apiClient } from '../api/apiClient'
+import socket from '../api/socket'
 import { useAuth } from '../contexts/AuthContext'
 import {
   analyticsApi,
@@ -10,10 +11,9 @@ import {
 } from '../api/analytics'
 import { HexBadge, KpiCustomIcon, PosIcon } from '../components/PosIcons'
 
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'https://3.133.139.46'
-
 interface OrderRecord {
   id: string
+  total?: number
   totalAmount?: number
   status?: string
   createdAt?: string
@@ -22,6 +22,7 @@ interface OrderRecord {
 interface RobotRecord {
   id: string
   status?: string
+  isOnline?: boolean
 }
 
 type RangeKey = 'today' | 'week' | 'month' | 'quarter' | 'year' | 'custom'
@@ -123,20 +124,19 @@ export default function DashboardPage() {
 
     const rId = user?.restaurantId
     if (!rId) return
-    const token = localStorage.getItem('onomex_token') || localStorage.getItem('token')
-    const socket = io(SOCKET_URL, { auth: { token }, transports: ['websocket', 'polling'] })
     const onNewOrder = (newOrder: OrderRecord) => {
       setOrders((prev) => [newOrder, ...prev.filter((o) => o.id !== newOrder.id)])
     }
     const onOrderUpdate = (updatedOrder: OrderRecord) => {
       setOrders((prev) => prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o)))
     }
-    socket.on(`order:new:${rId}`, onNewOrder)
-    socket.on(`order:updated:${rId}`, onOrderUpdate)
+    const newEvt = `${SocketEvents.OrderNew}:${rId}`
+    const updEvt = `${SocketEvents.OrderUpdated}:${rId}`
+    socket.on(newEvt, onNewOrder)
+    socket.on(updEvt, onOrderUpdate)
     return () => {
-      socket.off(`order:new:${rId}`, onNewOrder)
-      socket.off(`order:updated:${rId}`, onOrderUpdate)
-      socket.disconnect()
+      socket.off(newEvt, onNewOrder)
+      socket.off(updEvt, onOrderUpdate)
     }
   }, [user?.outletId, user?.restaurantId])
 
@@ -178,8 +178,8 @@ export default function DashboardPage() {
     (o) => o.createdAt?.startsWith(yesterdayStr) && o.status !== 'Cancelled'
   )
 
-  const todayRevenue = todayOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0)
-  const yesterdayRevenue = yesterdayOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0)
+  const todayRevenue = todayOrders.reduce((s, o) => s + Number(o.total ?? o.totalAmount ?? 0), 0)
+  const yesterdayRevenue = yesterdayOrders.reduce((s, o) => s + Number(o.total ?? o.totalAmount ?? 0), 0)
 
   const growthPct =
     yesterdayRevenue > 0
@@ -189,18 +189,24 @@ export default function DashboardPage() {
       : 0
 
   const completedToday = todayOrders.filter((o) =>
-    ['Completed', 'Served'].includes(o.status || '')
+    o.status === OrderStatus.Delivered
   ).length
   const pendingToday = Math.max(0, todayOrders.length - completedToday)
 
   const activeOrders = orders.filter((o) =>
-    ['Pending', 'Preparing', 'Ready', 'Assigned', 'InTransit'].includes(o.status || '')
+    [
+      OrderStatus.Pending,
+      OrderStatus.Confirmed,
+      OrderStatus.Preparing,
+      OrderStatus.Ready,
+      OrderStatus.Assigned,
+    ].includes((o.status || '') as any)
   )
   const inKitchenCount = activeOrders.filter((o) =>
-    ['Pending', 'Preparing'].includes(o.status || '')
+    [OrderStatus.Pending, OrderStatus.Confirmed, OrderStatus.Preparing].includes((o.status || '') as any)
   ).length
-  const readyCount = activeOrders.filter((o) => o.status === 'Ready').length
-  const onlineRobots = robots.filter((r) => r.status !== 'Offline').length
+  const readyCount = activeOrders.filter((o) => o.status === OrderStatus.Ready).length
+  const onlineRobots = robots.filter((r) => Boolean(r.isOnline)).length
 
   // Revenue bar points
   const bars = useMemo(() => {

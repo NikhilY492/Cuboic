@@ -3,11 +3,12 @@ import { customersApi, type Customer } from '../api/customers';
 
 interface Props {
     open: boolean;
+    restaurantId?: string;
     onClose: () => void;
     onSuccess: (customer: Customer) => void;
 }
 
-export function CustomerAuthModal({ open, onClose, onSuccess }: Props) {
+export function CustomerAuthModal({ open, restaurantId, onClose, onSuccess }: Props) {
     const [step, setStep] = useState<1 | 2>(1); // 1: Phone lookup, 2: Register name
     const [phone, setPhone] = useState('');
     const [name, setName] = useState('');
@@ -25,7 +26,7 @@ export function CustomerAuthModal({ open, onClose, onSuccess }: Props) {
         // Note: Backend adds +91 if missing or cleans it up
         setLoading(true);
         try {
-            const data = await customersApi.lookup(trimmed);
+            const data = await customersApi.lookup(trimmed, restaurantId);
             if (data.customer) {
                 // If customer exists, we're done
                 onSuccess(data.customer);
@@ -47,7 +48,7 @@ export function CustomerAuthModal({ open, onClose, onSuccess }: Props) {
         if (!name.trim()) return setError('Name is required');
         setLoading(true);
         try {
-            const customer = await customersApi.register(phone, name);
+            const customer = await customersApi.register(phone, name, restaurantId);
             onSuccess(customer);
         } catch {
             setError('Failed to register');

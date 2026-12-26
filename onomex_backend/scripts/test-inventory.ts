@@ -54,10 +54,22 @@ async function main() {
   });
   console.log('MenuItem ID:', menuItem.id);
 
-  // 5. Create InventoryItems
+  // 5. Create Canonical Ingredients & Outlet InventoryItems
+  const bunIng = await prisma.ingredient.upsert({
+    where: { restaurantId_name: { restaurantId: restaurant.id, name: 'Burger Bun' } },
+    update: {},
+    create: { restaurantId: restaurant.id, name: 'Burger Bun', unit: 'pcs' },
+  });
+  const pattyIng = await prisma.ingredient.upsert({
+    where: { restaurantId_name: { restaurantId: restaurant.id, name: 'Veg Patty' } },
+    update: {},
+    create: { restaurantId: restaurant.id, name: 'Veg Patty', unit: 'pcs' },
+  });
+
   const bun = await prisma.inventoryItem.create({
     data: {
       outletId: outlet.id,
+      ingredientId: bunIng.id,
       name: 'Burger Bun',
       unit: 'pcs',
       currentStock: 100,
@@ -68,6 +80,7 @@ async function main() {
   const patty = await prisma.inventoryItem.create({
     data: {
       outletId: outlet.id,
+      ingredientId: pattyIng.id,
       name: 'Veg Patty',
       unit: 'pcs',
       currentStock: 100,
@@ -82,8 +95,8 @@ async function main() {
       menuItemId: menuItem.id,
       ingredients: {
         create: [
-          { inventoryItemId: bun.id, quantity: 1 },
-          { inventoryItemId: patty.id, quantity: 1 }
+          { ingredientId: bunIng.id, quantity: 1 },
+          { ingredientId: pattyIng.id, quantity: 1 }
         ]
       }
     }
@@ -121,14 +134,16 @@ async function main() {
       tableId: table.id,
       customer_session_id: 'test-session',
       orderType: 'DineIn',
-      items: [
-        {
-          itemId: menuItem.id,
-          name: menuItem.name,
-          unitPrice: menuItem.price,
-          quantity: 2 // Ordering 2 burgers
-        }
-      ],
+      orderItems: {
+        create: [
+          {
+            menuItemId: menuItem.id,
+            name: menuItem.name,
+            unitPrice: menuItem.price,
+            quantity: 2 // Ordering 2 burgers
+          }
+        ]
+      },
       subtotal: menuItem.price * 2,
       tax: 0,
       total: menuItem.price * 2,
@@ -144,16 +159,15 @@ async function main() {
     // Fetch Recipes
     const recipes = await tx.recipe.findMany({
       where: { menuItemId: menuItem.id },
-      include: { ingredients: { include: { inventoryItem: true } } },
+      include: { ingredients: { include: { ingredient: true } } },
     });
     const recipe = recipes.find(r => r.menuItemId === menuItem.id);
     
     if (recipe) {
-      for (const ingredient of recipe.ingredients) {
-        if (!ingredient.inventoryItem) continue;
-        const name = ingredient.inventoryItem.name;
-        // 2 burgers * quantity per burger
-        const needed = ingredient.quantity * 2; 
+      for (const ing of recipe.ingredients) {
+        if (!ing.ingredient) continue;
+        const name = ing.ingredient.name;
+        const needed = ing.quantity * 2;
         deductions.set(name, needed);
       }
     }

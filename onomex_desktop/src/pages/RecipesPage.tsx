@@ -61,13 +61,17 @@ export default function RecipesPage() {
   const [newDishCat, setNewDishCat] = useState('Main Course')
 
   const loadData = useCallback(async () => {
+    const rId = user?.restaurantId
+    const oId = user?.outletId
+    if (!rId) {
+      setLoading(false)
+      return
+    }
     setLoading(true)
     try {
-      const rId = user?.restaurantId
-      const oId = user?.outletId
       const [menuRes, invRes, recRes] = await Promise.allSettled([
         apiClient.get('/menu', { params: { restaurantId: rId } }),
-        apiClient.get('/inventory/items', { params: { outletId: oId } }),
+        oId ? apiClient.get('/inventory/items', { params: { outletId: oId } }) : Promise.resolve({ data: [] }),
         apiClient.get('/recipes', { params: { restaurantId: rId } }),
       ])
 
@@ -238,7 +242,7 @@ export default function RecipesPage() {
         instructions,
         ingredients: bomRows.map((r) => ({
           inventoryItemId: r.inventoryItemId,
-          quantityRequired: Number(r.quantityRequired),
+          quantity: Number(r.quantityRequired),
         })),
       })
       toast.success(`Recipe saved for ${editingDish.name}`)
@@ -253,7 +257,7 @@ export default function RecipesPage() {
 
   const handleCreateDish = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!newDishName.trim()) return
+    if (!newDishName.trim() || !user?.restaurantId) return
     try {
       let categoryId: string | undefined
       const catMatch = menuItems.find(
@@ -263,16 +267,23 @@ export default function RecipesPage() {
         categoryId = catMatch
       } else {
         const catRes = await apiClient.post('/categories', {
+          restaurantId: user.restaurantId,
           name: newDishCat.trim() || 'Main Course',
         })
         categoryId = catRes.data?.id
       }
 
+      if (!categoryId) {
+        toast.error('Could not resolve category')
+        return
+      }
+
       const menuRes = await apiClient.post('/menu', {
+        restaurantId: user.restaurantId,
+        categoryId,
         name: newDishName.trim(),
         price: Number(newDishPrice || 0),
-        categoryId,
-        isAvailable: true,
+        is_available: true,
       })
       toast.success(`Created dish "${newDishName}"`)
       setNewDishOpen(false)

@@ -7,6 +7,8 @@ import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import { UsersService } from '../users/users.service';
 import { AuditService } from '../audit/audit.service';
+import { resolveEffectivePermissions } from '../common/tenant';
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -20,14 +22,12 @@ export class AuthService {
 
     if (!user) return null;
 
-    // Account locked?
     if (user.lockUntil && user.lockUntil > new Date()) {
       throw new UnauthorizedException('Account locked. Try again later.');
     }
 
     const valid = await bcrypt.compare(password, user.password_hash);
 
-    // Wrong password
     if (!valid) {
       const attempts = user.failedLoginAttempts + 1;
 
@@ -39,7 +39,6 @@ export class AuthService {
       return null;
     }
 
-    // Successful login → reset counter
     await this.usersService.update(user.id, {
       failedLoginAttempts: 0,
       lockUntil: null,
@@ -49,13 +48,16 @@ export class AuthService {
   }
 
   login(user: any) {
-    // Resolve restaurantId: staff may be linked via an outlet rather than directly
     const restaurantId = user.restaurantId ?? user.outlet?.restaurantId ?? null;
+    const outletId = user.outletId ?? user.outlet?.id ?? null;
+    const permissions = resolveEffectivePermissions(user);
     const payload = {
       sub: user.id,
       userId: user.user_id,
       role: user.role,
       restaurantId,
+      outletId,
+      permissions,
     };
     return {
       access_token: this.jwtService.sign(payload),
@@ -65,6 +67,9 @@ export class AuthService {
         userId: user.user_id,
         role: user.role,
         restaurantId,
+        outletId,
+        customRoleId: user.customRoleId ?? null,
+        permissions,
         email: user.email ?? null,
         phone: user.phone ?? null,
         image_url: user.image_url ?? null,

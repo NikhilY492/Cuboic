@@ -17,3 +17,40 @@
 }
 
 @import "./styles/pos-design.css";
+
+/* Operational polish: fix .fl specificity overriding .inp icon padding, tabular numerals, accessible focus, empty states */
+.fl .inp input:not([type=checkbox]),
+.fl .inp select,
+.fl .inp textarea {
+  padding-left: 44px;
+}
+
+.sv,
+.it .pr,
+.tot,
+.rcd .pr,
+.rsum b,
+.cga,
+#app td {
+  font-variant-numeric: tabular-nums;
+}
+
+.empty {
+  color: var(--mu);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.btn:focus-visible,
+.ib:focus-visible,
+.ib2:focus-visible,
+.it:focus-visible,
+.t:focus-visible,
+.sw:focus-visible,
+.pf:focus-visible,
+#nav a:focus-visible,
+.sm2 button:focus-visible,
+.vn button:focus-visible {
+  outline: 2px solid var(--pr);
+  outline-offset: 2px;
+}

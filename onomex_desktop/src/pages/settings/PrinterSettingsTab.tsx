@@ -1,23 +1,8 @@
 import { useState, useEffect, useCallback } from 'react'
 import { apiClient } from '../../api/apiClient'
 import { useAuth } from '../../contexts/AuthContext'
-import { 
-  Printer as PrinterIcon, 
-  Plus, 
-  Trash2, 
-  Edit2, 
-  Play, 
-  CheckCircle2, 
-  XCircle, 
-  Settings2, 
-  RefreshCw,
-  FileText,
-  UtensilsCrossed,
-  Barcode,
-  Scan,
-  Volume2
-} from 'lucide-react'
 import toast from 'react-hot-toast'
+import { PosIcon } from '../../components/PosIcons'
 import { printTestReceipt } from '../../utils/printReceipt'
 import { printKOT, type Order } from '../../utils/printKOT'
 import { detectOrderFromBarcode } from '../../utils/orderDetector'
@@ -333,484 +318,375 @@ export default function PrinterSettingsTab() {
   }
 
   return (
-    <div className="space-y-8">
-      {/* Header */}
-      <div className="border-b border-zinc-200 dark:border-zinc-800 pb-4">
-        <h2 className="text-xl font-bold text-zinc-900 dark:text-white mb-1 flex items-center gap-2">
-          <PrinterIcon className="text-accent" size={24} />
-          Printer Settings & Auto-Printing
-        </h2>
-        <p className="text-sm text-zinc-500">
-          Configure your USB / thermal receipt printer (e.g. Caysn KPC307-UEWB / POS80) and manage network printers.
-        </p>
+    <div className="fl">
+      {/* Section 1: Local Thermal Printer */}
+      <div className="sg first" style={{ justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+        <div>
+          <h3>Counter Thermal Printers (USB / Local)</h3>
+          <small>Direct ESC/POS spooling for customer receipts and kitchen tickets</small>
+        </div>
+        <button type="button" onClick={loadLocalPrinters} className="btn o">
+          Refresh Printers
+        </button>
       </div>
 
-      {/* ── Section 1: Local Thermal Printer (USB / POS80) ── */}
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 shadow-sm">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-zinc-100 dark:border-zinc-800 gap-4">
-          <div className="flex items-center gap-3">
-            <div className="p-3 bg-accent/10 rounded-xl text-accent">
-              <Settings2 size={24} />
-            </div>
-            <div>
-              <h3 className="text-lg font-bold text-zinc-900 dark:text-white">Counter Thermal Printer (USB / Local)</h3>
-              <p className="text-xs text-zinc-500">Direct instant printing via Windows spooler to your ESC/POS thermal printer.</p>
-            </div>
-          </div>
-          <button
-            onClick={loadLocalPrinters}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 rounded-lg transition-colors self-start sm:self-auto"
-          >
-            <RefreshCw size={14} /> Refresh Printers
-          </button>
+      {localPrinters.length === 0 ? (
+        <div className="empty" style={{ marginTop: 12 }}>
+          No local thermal printers detected — turn on your USB printer and click Refresh Printers.
         </div>
-
-        {localPrinters.length === 0 ? (
-          <div className="py-8 text-center text-zinc-400">
-            No local printers detected. Please ensure your thermal printer is turned on and connected via USB.
+      ) : (
+        <div>
+          <div className="tgl">
+            <div>
+              <b>Auto-Print on New Order</b>
+              <div style={{ fontSize: 12.5, color: 'var(--mu)' }}>
+                Automatically print incoming or counter orders without prompting
+              </div>
+            </div>
+            <button
+              type="button"
+              className={`sw ${autoPrintEnabled ? 'on' : ''}`}
+              aria-pressed={autoPrintEnabled}
+              onClick={() => handleAutoPrintToggle(!autoPrintEnabled)}
+            />
           </div>
-        ) : (
-          <div className="mt-6 space-y-6">
-            {/* Auto-print banner */}
-            <div className="p-4 bg-accent/5 border border-accent/20 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div>
-                <span className="font-bold text-sm text-zinc-900 dark:text-white flex items-center gap-2">
-                  <CheckCircle2 size={16} className="text-accent" />
-                  Auto-Print As Soon As Order Is Received
-                </span>
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  When a customer places an order or it arrives at the restaurant, automatically print to the selected printer without clicking.
-                </p>
-              </div>
-              <div className="flex items-center gap-3">
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoPrintEnabled}
-                    onChange={(e) => handleAutoPrintToggle(e.target.checked)}
-                    className="sr-only peer"
-                  />
-                  <div className="w-11 h-6 bg-zinc-200 peer-focus:outline-none rounded-full peer dark:bg-zinc-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-accent"></div>
-                </label>
-                <span className="text-xs font-bold text-zinc-700 dark:text-zinc-300 min-w-[50px]">
-                  {autoPrintEnabled ? 'ENABLED' : 'DISABLED'}
-                </span>
-              </div>
+
+          <div className="f2" style={{ marginTop: 12 }}>
+            <div>
+              <label htmlFor="rcpt-printer">Customer Receipt (Bill) Printer</label>
+              <select
+                id="rcpt-printer"
+                value={selectedReceiptPrinter}
+                onChange={(e) => handleReceiptPrinterChange(e.target.value)}
+              >
+                {localPrinters.map((p) => {
+                  const isDetectedPOS = /pos|kpc|caysn|thermal|receipt/i.test(p.name)
+                  return (
+                    <option key={p.name} value={p.name}>
+                      {p.name} {isDetectedPOS ? '★ (POS Thermal)' : ''} {p.isDefault ? '(Default)' : ''}
+                    </option>
+                  )
+                })}
+              </select>
+              <button
+                type="button"
+                onClick={handleTestLocalReceipt}
+                disabled={testingReceipt || !selectedReceiptPrinter}
+                className="btn"
+                style={{ marginTop: 10, width: '100%' }}
+              >
+                {testingReceipt ? 'Printing...' : 'Test Print Receipt'}
+              </button>
             </div>
 
-            {/* Printer Selection Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* Receipt Printer Selection */}
-              <div className="p-4 border border-zinc-200 dark:border-zinc-800 rounded-xl bg-zinc-50/50 dark:bg-zinc-950/50">
-                <label className="block text-xs font-bold uppercase tracking-wider text-zinc-500 mb-2 flex items-center gap-1.5">
-                  <FileText size={14} className="text-accent" />
-                  Customer Receipt (Bill) Printer
-                </label>
-                <select
-                  value={selectedReceiptPrinter}
-                  onChange={(e) => handleReceiptPrinterChange(e.target.value)}
-                  className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-sm text-zinc-900 dark:text-white font-medium outline-none focus:border-accent"
-                >
-                  {localPrinters.map((p) => {
-                    const isDetectedPOS = /pos|kpc|caysn|thermal|receipt/i.test(p.name)
-                    return (
-                      <option key={p.name} value={p.name}>
-                        {p.name} {isDetectedPOS ? '★ (POS Thermal)' : ''} {p.isDefault ? '(Default)' : ''}
-                      </option>
-                    )
-                  })}
-                </select>
-                <div className="mt-3 flex justify-between items-center">
-                  <span className="text-[11px] text-zinc-400">Prints formatted itemized bill with tax & total</span>
-                  <button
-                    onClick={handleTestLocalReceipt}
-                    disabled={testingReceipt || !selectedReceiptPrinter}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-accent text-white text-xs font-bold rounded-lg hover:opacity-90 disabled:opacity-50 transition-all shadow-sm"
-                  >
-                    <Play size={12} /> {testingReceipt ? 'Printing...' : 'Test Print Receipt'}
-                  </button>
-                </div>
-              </div>
+            <div>
+              <label htmlFor="kot-printer">Kitchen Ticket (KOT) Printer</label>
+              <select
+                id="kot-printer"
+                value={selectedKotPrinter}
+                onChange={(e) => handleKotPrinterChange(e.target.value)}
+              >
+                {localPrinters.map((p) => {
+                  const isDetectedPOS = /pos|kpc|caysn|thermal|receipt/i.test(p.name)
+                  return (
+                    <option key={p.name} value={p.name}>
+                      {p.name} {isDetectedPOS ? '★ (POS Thermal)' : ''} {p.isDefault ? '(Default)' : ''}
+                    </option>
+                  )
+                })}
+              </select>
+              <button
+                type="button"
+                onClick={handleTestLocalKot}
+                disabled={testingKot || !selectedKotPrinter}
+                className="btn o"
+                style={{ marginTop: 10, width: '100%' }}
+              >
+                {testingKot ? 'Printing...' : 'Test Print KOT'}
+              </button>
+            </div>
+          </div>
 
-              {/* KOT Printer Selection */}
-              <div className="p-4 border border-zinc-200 dark:border-zinc-800 rounded-xl bg-zinc-50/50 dark:bg-zinc-950/50">
-                <label className="block text-xs font-bold uppercase tracking-wider text-zinc-500 mb-2 flex items-center gap-1.5">
-                  <UtensilsCrossed size={14} className="text-accent" />
-                  Kitchen Ticket (KOT) Printer
-                </label>
-                <select
-                  value={selectedKotPrinter}
-                  onChange={(e) => handleKotPrinterChange(e.target.value)}
-                  className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-sm text-zinc-900 dark:text-white font-medium outline-none focus:border-accent"
-                >
-                  {localPrinters.map((p) => {
-                    const isDetectedPOS = /pos|kpc|caysn|thermal|receipt/i.test(p.name)
-                    return (
-                      <option key={p.name} value={p.name}>
-                        {p.name} {isDetectedPOS ? '★ (POS Thermal)' : ''} {p.isDefault ? '(Default)' : ''}
-                      </option>
-                    )
-                  })}
-                </select>
-                <div className="mt-3 flex justify-between items-center">
-                  <span className="text-[11px] text-zinc-400">Prints kitchen cooking order ticket</span>
-                  <button
-                    onClick={handleTestLocalKot}
-                    disabled={testingKot || !selectedKotPrinter}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-white text-xs font-bold rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-700 disabled:opacity-50 transition-all"
-                  >
-                    <Play size={12} /> {testingKot ? 'Printing...' : 'Test Print KOT'}
-                  </button>
-                </div>
-              </div>
+          <div className="f2">
+            <div>
+              <label htmlFor="auto-print-mode">Auto-Print Target</label>
+              <select
+                id="auto-print-mode"
+                value={autoPrintMode}
+                onChange={(e) => handleModeChange(e.target.value)}
+              >
+                <option value="receipt">Customer Receipt (Bill)</option>
+                <option value="kot">Kitchen Ticket (KOT)</option>
+                <option value="both">Both (Receipt + Kitchen Ticket)</option>
+              </select>
             </div>
 
-            {/* Printing Options */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-2">
-              <div>
-                <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 mb-1.5">
-                  Auto-Print What On New Order?
-                </label>
-                <select
-                  value={autoPrintMode}
-                  onChange={(e) => handleModeChange(e.target.value)}
-                  className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-sm text-zinc-900 dark:text-white font-medium outline-none focus:border-accent"
-                >
-                  <option value="receipt">Customer Receipt (Bill)</option>
-                  <option value="kot">Kitchen Ticket (KOT)</option>
-                  <option value="both">Both (Receipt + Kitchen Ticket)</option>
-                </select>
-              </div>
+            <div>
+              <label htmlFor="paper-width">Thermal Paper Width</label>
+              <select
+                id="paper-width"
+                value={paperWidth}
+                onChange={(e) => handleWidthChange(e.target.value as '80mm' | '58mm')}
+              >
+                <option value="80mm">80mm (Standard POS-80)</option>
+                <option value="58mm">58mm (Compact 2-inch)</option>
+              </select>
+            </div>
+          </div>
 
-              <div>
-                <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 mb-1.5">
-                  Thermal Paper Width
-                </label>
-                <select
-                  value={paperWidth}
-                  onChange={(e) => handleWidthChange(e.target.value as '80mm' | '58mm')}
-                  className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-sm text-zinc-900 dark:text-white font-medium outline-none focus:border-accent"
-                >
-                  <option value="80mm">80mm (Standard POS-80 / KPC307-UEWB)</option>
-                  <option value="58mm">58mm (Small 2-inch roll)</option>
-                </select>
+          <div className="sg">
+            <h3>Barcode &amp; Handheld Scanner</h3>
+            <small>Print scannable Code-128 order barcodes on receipts &amp; KOTs</small>
+          </div>
+
+          <div className="tgl">
+            <div>
+              <b>Print Barcode on Tickets</b>
+              <div style={{ fontSize: 12.5, color: 'var(--mu)' }}>
+                Scan printed tickets to open orders immediately in Orders
               </div>
             </div>
+            <button
+              type="button"
+              className={`sw ${printBarcode ? 'on' : ''}`}
+              aria-pressed={printBarcode}
+              onClick={() => handleBarcodeToggle(!printBarcode)}
+            />
+          </div>
 
-            {/* Barcode & Scanner Configuration */}
-            <div className="pt-4 border-t border-zinc-100 dark:border-zinc-800 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-accent/5 border border-accent/20">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 bg-accent/10 rounded-lg text-accent">
-                    <Barcode size={22} />
+          {printBarcode && (
+            <div className="f2">
+              <div>
+                <label htmlFor="bc-fmt">Barcode Format</label>
+                <select
+                  id="bc-fmt"
+                  value={barcodeFormat}
+                  onChange={(e) => handleBarcodeFormatChange(e.target.value as 'short' | 'full')}
+                >
+                  <option value="short">Compact 8-char Code (#ABC12345)</option>
+                  <option value="full">Full Database Order ID</option>
+                </select>
+              </div>
+              <div>
+                <label>Audio Confirmation</label>
+                <button
+                  type="button"
+                  onClick={() => playScanBeep(true)}
+                  className="btn o"
+                  style={{ width: '100%' }}
+                >
+                  Test Scan Beep
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="card" style={{ marginTop: 16 }}>
+            <div className="bar" style={{ marginBottom: 10 }}>
+              <b>Test Connected Barcode Scanner</b>
+              <small style={{ color: 'var(--mu)' }}>Scan a receipt or type a code</small>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                type="text"
+                placeholder="Pull scanner trigger or type order code (e.g. #ABC12345)..."
+                value={scannerTestInput}
+                onChange={(e) => setScannerTestInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && scannerTestInput.trim()) {
+                    e.preventDefault()
+                    handleTestScan(scannerTestInput)
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => handleTestScan(scannerTestInput)}
+                disabled={!scannerTestInput.trim()}
+                className="btn"
+                style={{ flex: 'none' }}
+              >
+                Test Code
+              </button>
+            </div>
+            {lastScannedResult && (
+              <div
+                className="tnote"
+                style={{
+                  marginTop: 12,
+                  background: lastScannedResult.found ? 'var(--okb)' : 'var(--wnb)',
+                  color: lastScannedResult.found ? 'var(--pr)' : 'var(--or)',
+                }}
+              >
+                Scanned <b>#{lastScannedResult.code}</b> at {lastScannedResult.time} —{' '}
+                {lastScannedResult.found
+                  ? `Matched (${lastScannedResult.table} · ₹${lastScannedResult.total ?? 0})`
+                  : 'No matching order found'}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Section 2: Network / LAN Printers */}
+      <div className="sg" style={{ justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+        <div>
+          <h3>Network (LAN / Ethernet) Printers</h3>
+          <small>Printers connected via router IP address on Port 9100</small>
+        </div>
+        <button type="button" onClick={() => openModal()} className="btn">
+          + Add LAN Printer
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="empty" style={{ marginTop: 12 }}>
+          Loading network printers...
+        </div>
+      ) : networkPrinters.length === 0 ? (
+        <div className="empty" style={{ marginTop: 12 }}>
+          No LAN printers configured yet — click + Add LAN Printer to add a kitchen or bar IP printer.
+        </div>
+      ) : (
+        <div className="cards" style={{ marginTop: 14 }}>
+          {networkPrinters.map((p) => (
+            <div key={p.id} className="card">
+              <div className="bar" style={{ marginBottom: 10 }}>
+                <div>
+                  <b>{p.name}</b>
+                  <div style={{ fontSize: 12, color: 'var(--mu)' }}>
+                    {p.type} · {p.connectionType}
                   </div>
-                  <div>
-                    <h4 className="font-bold text-sm text-zinc-900 dark:text-white flex items-center gap-2">
-                      Print Barcode on Receipts & Kitchen Tickets
-                    </h4>
-                    <p className="text-xs text-zinc-500 mt-0.5">
-                      Adds a scannable Code-128 barcode to every printed ticket. Handheld barcode scanners can scan this to detect and open the order instantly.
-                    </p>
-                  </div>
                 </div>
-                <div className="flex items-center gap-3">
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={printBarcode}
-                      onChange={(e) => handleBarcodeToggle(e.target.checked)}
-                      className="sr-only peer"
-                    />
-                    <div className="w-11 h-6 bg-zinc-200 peer-focus:outline-none rounded-full peer dark:bg-zinc-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-accent"></div>
-                  </label>
-                  <span className="text-xs font-bold text-zinc-700 dark:text-zinc-300 min-w-[50px]">
-                    {printBarcode ? 'ENABLED' : 'DISABLED'}
+                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                  <span className={p.isEnabled ? 'pl' : 'pl r'}>
+                    {p.isEnabled ? 'Enabled' : 'Off'}
                   </span>
+                  <button type="button" onClick={() => openModal(p)} className="ib2" title="Edit">
+                    <PosIcon name="pencil" size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteNetwork(p.id)}
+                    className="ib2"
+                    style={{ color: 'var(--rd)' }}
+                    title="Delete"
+                  >
+                    <PosIcon name="trash" size={14} />
+                  </button>
                 </div>
               </div>
 
-              {printBarcode && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 mb-1.5">
-                      Barcode Format
-                    </label>
-                    <select
-                      value={barcodeFormat}
-                      onChange={(e) => handleBarcodeFormatChange(e.target.value as 'short' | 'full')}
-                      className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-sm text-zinc-900 dark:text-white font-medium outline-none focus:border-accent"
-                    >
-                      <option value="short">Compact 8-char Code (#ABC12345) — Recommended for all 1D/2D Scanners</option>
-                      <option value="full">Full Database Order ID</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-zinc-600 dark:text-zinc-400 mb-1.5">
-                      Audio Feedback
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => playScanBeep(true)}
-                      className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 rounded-lg text-sm font-semibold transition-colors"
-                    >
-                      <Volume2 size={16} className="text-accent" />
-                      Test Positive Scan Beep Sound
-                    </button>
-                  </div>
+              {p.connectionType === 'LAN' && (
+                <div className="cp" style={{ marginBottom: 12 }}>
+                  <span>Endpoint</span>
+                  <b>
+                    {p.ipAddress}:{p.port}
+                  </b>
                 </div>
               )}
 
-              {/* Live Scanner Test Station */}
-              <div className="p-4 rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-50/50 dark:bg-zinc-950/50">
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <Scan size={18} className="text-accent" />
-                    <span className="text-xs font-bold text-zinc-900 dark:text-white uppercase tracking-wider">
-                      Test Connected Barcode Scanner
-                    </span>
-                  </div>
-                  <span className="text-[11px] text-zinc-400">Aim your scanner here and pull trigger</span>
-                </div>
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <Barcode size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
-                    <input
-                      type="text"
-                      placeholder="Pull scanner trigger or type order code (e.g. #ABC12345)..."
-                      value={scannerTestInput}
-                      onChange={(e) => setScannerTestInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && scannerTestInput.trim()) {
-                          e.preventDefault()
-                          handleTestScan(scannerTestInput)
-                        }
-                      }}
-                      className="w-full pl-9 pr-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-sm font-mono text-zinc-900 dark:text-white outline-none focus:border-accent"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleTestScan(scannerTestInput)}
-                    disabled={!scannerTestInput.trim()}
-                    className="px-4 py-2 bg-accent text-white text-xs font-bold rounded-lg hover:opacity-90 disabled:opacity-50 transition-opacity"
-                  >
-                    Test Code
-                  </button>
-                </div>
-
-                {lastScannedResult && (
-                  <div className={`mt-3 p-3 rounded-lg border text-xs flex items-center justify-between ${
-                    lastScannedResult.found 
-                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                      : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
-                  }`}>
-                    <div className="flex items-center gap-2">
-                      {lastScannedResult.found ? <CheckCircle2 size={16} className="text-emerald-500" /> : <XCircle size={16} className="text-amber-500" />}
-                      <span>
-                        Scanned: <strong className="font-mono">#{lastScannedResult.code}</strong> at {lastScannedResult.time}
-                        {lastScannedResult.found && lastScannedResult.total !== undefined && (
-                          <span className="ml-2 font-semibold">({lastScannedResult.table} · ₹{lastScannedResult.total})</span>
-                        )}
-                      </span>
-                    </div>
-                    <span className="font-bold uppercase tracking-wider text-[10px]">
-                      {lastScannedResult.found ? 'ORDER DETECTED' : 'NO ORDER MATCH'}
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* ── Section 2: Network / LAN Printers ── */}
-      <div className="space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h3 className="text-lg font-bold text-zinc-900 dark:text-white flex items-center gap-2">
-              <PrinterIcon size={20} className="text-zinc-400" />
-              Network (LAN / Ethernet) Printers
-            </h3>
-            <p className="text-xs text-zinc-500">
-              For printers connected directly to the restaurant router/Wi-Fi via IP address (Port 9100).
-            </p>
-          </div>
-          <button
-            onClick={() => openModal()}
-            className="flex items-center gap-2 px-4 py-2 bg-accent text-white font-medium rounded-lg hover:opacity-90 transition-opacity self-start sm:self-auto text-sm"
-          >
-            <Plus size={16} />
-            Add LAN Printer
-          </button>
-        </div>
-
-        {loading ? (
-          <div className="py-8 text-center text-zinc-500">Loading network printers...</div>
-        ) : networkPrinters.length === 0 ? (
-          <div className="py-8 text-center text-zinc-500 bg-white dark:bg-zinc-900 rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 text-sm">
-            No LAN printers configured. If your KPC307-UEWB is connected via USB, use the Counter Thermal Printer section above.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {networkPrinters.map((p) => (
-              <div
-                key={p.id}
-                className="border border-zinc-200 dark:border-zinc-800 rounded-xl p-4 hover:border-accent/50 transition-colors bg-white dark:bg-zinc-900 shadow-sm"
+              <button
+                type="button"
+                onClick={() => handleTestNetworkPrint(p.id)}
+                disabled={!p.isEnabled}
+                className="btn o"
+                style={{ width: '100%' }}
               >
-                <div className="flex justify-between items-start mb-3">
-                  <div>
-                    <h4 className="font-bold text-base flex items-center gap-2">
-                      {p.name}
-                      {p.isEnabled ? (
-                        <CheckCircle2 size={16} className="text-green-500" />
-                      ) : (
-                        <XCircle size={16} className="text-red-500" />
-                      )}
-                    </h4>
-                    <p className="text-xs text-zinc-500 uppercase tracking-wider font-semibold mt-0.5">
-                      {p.type} • {p.connectionType}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => openModal(p)}
-                      className="p-1.5 text-zinc-400 hover:text-accent transition-colors"
-                    >
-                      <Edit2 size={15} />
-                    </button>
-                    <button
-                      onClick={() => handleDeleteNetwork(p.id)}
-                      className="p-1.5 text-zinc-400 hover:text-red-500 transition-colors"
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-2 mb-4">
-                  {p.connectionType === 'LAN' && (
-                    <div className="text-xs flex justify-between bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 rounded-md border border-zinc-200 dark:border-zinc-800">
-                      <span className="text-zinc-500">IP Address</span>
-                      <span className="font-mono font-bold">
-                        {p.ipAddress}:{p.port}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  onClick={() => handleTestNetworkPrint(p.id)}
-                  disabled={!p.isEnabled}
-                  className="w-full flex items-center justify-center gap-2 py-1.5 border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-semibold hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <Play size={13} />
-                  Test Print Over LAN
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* LAN Printer Edit/Add Modal */}
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-          <div className="bg-white dark:bg-zinc-900 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl border border-zinc-200 dark:border-zinc-800">
-            <div className="p-6 border-b border-zinc-200 dark:border-zinc-800">
-              <h2 className="text-xl font-bold">{editingPrinter ? 'Edit Network Printer' : 'Add Network Printer'}</h2>
+                Test Print Over LAN
+              </button>
             </div>
-            <form onSubmit={handleSaveNetwork} className="p-6 space-y-4">
-              <div>
-                <label className="block text-sm font-medium mb-1 text-zinc-500">Printer Name</label>
+          ))}
+        </div>
+      )}
+
+      {/* LAN Printer Modal */}
+      {showModal && (
+        <div className="mb2" onClick={() => setShowModal(false)}>
+          <div className="md" onClick={(e) => e.stopPropagation()}>
+            <div className="mh">
+              <h3 style={{ margin: 0 }}>
+                {editingPrinter ? 'Edit Network Printer' : 'Add Network Printer'}
+              </h3>
+              <button type="button" className="mx" onClick={() => setShowModal(false)}>
+                ×
+              </button>
+            </div>
+            <form onSubmit={handleSaveNetwork}>
+              <div className="mbd fl">
+                <label style={{ marginTop: 0 }}>Printer Name</label>
                 <input
                   required
                   type="text"
                   value={formData.name}
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg outline-none focus:border-accent"
                   placeholder="e.g. Kitchen Printer 1"
                 />
-              </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium mb-1 text-zinc-500">Type</label>
-                  <select
-                    value={formData.type}
-                    onChange={(e) => setFormData({ ...formData, type: e.target.value })}
-                    className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg outline-none focus:border-accent text-zinc-900 dark:text-white"
-                  >
-                    <option value="KITCHEN">Kitchen</option>
-                    <option value="BILL">Bill / Receipt</option>
-                    <option value="BAR">Bar</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium mb-1 text-zinc-500">Connection</label>
-                  <select
-                    value={formData.connectionType}
-                    onChange={(e) => setFormData({ ...formData, connectionType: e.target.value })}
-                    className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg outline-none focus:border-accent text-zinc-900 dark:text-white"
-                  >
-                    <option value="LAN">LAN (TCP/IP)</option>
-                    <option value="USB">USB (Local)</option>
-                  </select>
-                </div>
-              </div>
-
-              {formData.connectionType === 'LAN' && (
-                <div className="grid grid-cols-3 gap-4">
-                  <div className="col-span-2">
-                    <label className="block text-sm font-medium mb-1 text-zinc-500">IP Address</label>
-                    <input
-                      required
-                      type="text"
-                      value={formData.ipAddress}
-                      onChange={(e) => setFormData({ ...formData, ipAddress: e.target.value })}
-                      className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg outline-none focus:border-accent font-mono"
-                      placeholder="192.168.1.100"
-                    />
+                <div className="f2">
+                  <div>
+                    <label>Type</label>
+                    <select
+                      value={formData.type}
+                      onChange={(e) => setFormData({ ...formData, type: e.target.value })}
+                    >
+                      <option value="KITCHEN">Kitchen</option>
+                      <option value="BILL">Bill / Receipt</option>
+                      <option value="BAR">Bar</option>
+                    </select>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium mb-1 text-zinc-500">Port</label>
-                    <input
-                      required
-                      type="number"
-                      value={formData.port}
-                      onChange={(e) => setFormData({ ...formData, port: Number(e.target.value) })}
-                      className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg outline-none focus:border-accent font-mono"
-                      placeholder="9100"
-                    />
+                    <label>Connection</label>
+                    <select
+                      value={formData.connectionType}
+                      onChange={(e) => setFormData({ ...formData, connectionType: e.target.value })}
+                    >
+                      <option value="LAN">LAN (TCP/IP)</option>
+                      <option value="USB">USB (Local)</option>
+                    </select>
                   </div>
                 </div>
-              )}
 
-              <div className="flex items-center gap-2 pt-2">
-                <input
-                  type="checkbox"
-                  id="isEnabled"
-                  checked={formData.isEnabled}
-                  onChange={(e) => setFormData({ ...formData, isEnabled: e.target.checked })}
-                  className="w-4 h-4 accent-accent"
-                />
-                <label htmlFor="isEnabled" className="text-sm font-medium cursor-pointer text-zinc-900 dark:text-white">
-                  Printer is active and enabled
+                {formData.connectionType === 'LAN' && (
+                  <div className="f2">
+                    <div>
+                      <label>IP Address</label>
+                      <input
+                        required
+                        type="text"
+                        value={formData.ipAddress}
+                        onChange={(e) => setFormData({ ...formData, ipAddress: e.target.value })}
+                        placeholder="192.168.1.100"
+                      />
+                    </div>
+                    <div>
+                      <label>Port</label>
+                      <input
+                        required
+                        type="number"
+                        value={formData.port}
+                        onChange={(e) => setFormData({ ...formData, port: Number(e.target.value) })}
+                        placeholder="9100"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <label className="ck2" htmlFor="isEnabled">
+                  <input
+                    type="checkbox"
+                    id="isEnabled"
+                    checked={formData.isEnabled}
+                    onChange={(e) => setFormData({ ...formData, isEnabled: e.target.checked })}
+                  />
+                  <span>Printer is active and enabled</span>
                 </label>
               </div>
-
-              <div className="flex justify-end gap-3 pt-6 border-t border-zinc-200 dark:border-zinc-800">
-                <button
-                  type="button"
-                  onClick={() => setShowModal(false)}
-                  className="px-4 py-2 font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors"
-                >
+              <div className="mf">
+                <button type="button" className="btn o" onClick={() => setShowModal(false)}>
                   Cancel
                 </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-accent text-white font-medium rounded-lg hover:opacity-90 transition-opacity"
-                >
+                <button type="submit" className="btn">
                   Save Printer
                 </button>
               </div>

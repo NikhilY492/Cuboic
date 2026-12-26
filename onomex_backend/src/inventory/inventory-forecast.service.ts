@@ -45,14 +45,17 @@ export class InventoryForecastService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  async getForecast(outletId: string, historyDays = 60): Promise<InventoryForecastSummary> {
+  async getForecast(
+    outletId: string,
+    historyDays = 60,
+  ): Promise<InventoryForecastSummary> {
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - historyDays);
     startDate.setHours(0, 0, 0, 0);
 
-    // 1. Fetch all Inventory Items for this outlet
     const inventoryItems = await this.prisma.inventoryItem.findMany({
       where: { outletId },
+      include: { ingredient: true },
       orderBy: { name: 'asc' },
     });
 
@@ -68,7 +71,6 @@ export class InventoryForecastService {
       };
     }
 
-    // 2. Fetch all completed / non-cancelled orders in the history window
     const orders = await this.prisma.order.findMany({
       where: {
         outletId,
@@ -77,38 +79,46 @@ export class InventoryForecastService {
       },
       select: {
         createdAt: true,
-        items: true,
+        orderItems: {
+          select: {
+            menuItemId: true,
+            quantity: true,
+          },
+        },
       },
       orderBy: { createdAt: 'asc' },
     });
 
-    // 3. Fetch all Recipes with Ingredients
     const recipes = await this.prisma.recipe.findMany({
       include: {
         ingredients: {
-          include: {
-            inventoryItem: true,
-          },
+          include: { ingredient: true },
         },
       },
     });
 
-    // Map: menuItemId -> [{ inventoryItemId, quantity }]
-    const recipeMap = new Map<string, { inventoryItemId: string; quantity: number }[]>();
+    const recipeMap = new Map<
+      string,
+      { ingredientId: string; name: string; quantity: number }[]
+    >();
     for (const r of recipes) {
       recipeMap.set(
         r.menuItemId,
         r.ingredients.map((ing) => ({
-          inventoryItemId: ing.inventoryItemId,
+          ingredientId: ing.ingredientId,
+          name: ing.ingredient?.name ?? '',
           quantity: ing.quantity,
         })),
       );
     }
 
-    // 4. Aggregate daily usage per inventory item: itemId -> Map<dateStr, totalUsed>
+    const invIdByIngredientId = new Map<string, string>();
+    const invIdByName = new Map<string, string>();
     const itemDailyUsage = new Map<string, Map<string, number>>();
     for (const item of inventoryItems) {
       itemDailyUsage.set(item.id, new Map<string, number>());
+      if (item.ingredientId) invIdByIngredientId.set(item.ingredientId, item.id);
+      invIdByName.set(item.name, item.id);
     }
 
     const uniqueDates = new Set<string>();
@@ -117,29 +127,29 @@ export class InventoryForecastService {
       const dateStr = order.createdAt.toISOString().split('T')[0];
       uniqueDates.add(dateStr);
 
-      const items = (order.items as any[]) || [];
-      for (const orderItem of items) {
-        const itemId = orderItem.item_id || orderItem.itemId;
-        const qty = Number(orderItem.quantity) || 1;
-        const ingredients = recipeMap.get(itemId);
+      for (const orderItem of order.orderItems ?? []) {
+        const ingredients = recipeMap.get(orderItem.menuItemId);
+        if (!ingredients) continue;
 
-        if (ingredients) {
-          for (const ing of ingredients) {
-            const usageMap = itemDailyUsage.get(ing.inventoryItemId);
-            if (usageMap) {
-              const current = usageMap.get(dateStr) || 0;
-              usageMap.set(dateStr, current + ing.quantity * qty);
-            }
+        for (const ing of ingredients) {
+          const targetInvId =
+            invIdByIngredientId.get(ing.ingredientId) ??
+            invIdByName.get(ing.name);
+          if (!targetInvId) continue;
+
+          const usageMap = itemDailyUsage.get(targetInvId);
+          if (usageMap) {
+            const current = usageMap.get(dateStr) || 0;
+            usageMap.set(dateStr, current + ing.quantity * orderItem.quantity);
           }
         }
       }
     }
 
     const totalTrackedDays = Math.max(uniqueDates.size, 1);
-    const serviceZ = 1.65; // 95% service level buffer
-
-    // 5. Compute metrics & depletion projections
+    const serviceZ = 1.65;
     const now = new Date();
+
     const predictions: InventoryItemPrediction[] = inventoryItems.map((item) => {
       const usageMap = itemDailyUsage.get(item.id) || new Map<string, number>();
       const usages = Array.from(usageMap.values());
@@ -149,20 +159,26 @@ export class InventoryForecastService {
 
       let variance = 0;
       if (totalTrackedDays > 1) {
-        const sumSq = usages.reduce((sum, u) => sum + Math.pow(u - avgDailyUse, 2), 0);
+        const sumSq = usages.reduce(
+          (sum, u) => sum + Math.pow(u - avgDailyUse, 2),
+          0,
+        );
         const zeroDays = totalTrackedDays - usages.length;
         const zeroSq = zeroDays * Math.pow(0 - avgDailyUse, 2);
         variance = (sumSq + zeroSq) / (totalTrackedDays - 1);
       }
       const demandStd = Math.sqrt(Math.max(0, variance));
 
-      const leadTime = (item as any).leadTimeDays ?? 2;
+      const leadTime = item.leadTimeDays ?? 2;
       const safetyStock = serviceZ * demandStd * Math.sqrt(leadTime);
       const dynamicReorderPoint = avgDailyUse * leadTime + safetyStock;
 
-      const daysUntilStockout = avgDailyUse > 0 ? item.currentStock / avgDailyUse : 999;
+      const daysUntilStockout =
+        avgDailyUse > 0 ? item.currentStock / avgDailyUse : 999;
       const daysUntilReorder =
-        avgDailyUse > 0 ? Math.max(0, (item.currentStock - dynamicReorderPoint) / avgDailyUse) : 999;
+        avgDailyUse > 0
+          ? Math.max(0, (item.currentStock - dynamicReorderPoint) / avgDailyUse)
+          : 999;
 
       let urgency: 'CRITICAL' | 'WARNING' | 'HEALTHY' = 'HEALTHY';
       if (item.currentStock <= dynamicReorderPoint || daysUntilReorder <= 1) {
@@ -182,19 +198,26 @@ export class InventoryForecastService {
 
       if (avgDailyUse > 0 && daysUntilReorder < 365) {
         const reorderDate = new Date(now);
-        reorderDate.setDate(reorderDate.getDate() + Math.round(daysUntilReorder));
+        reorderDate.setDate(
+          reorderDate.getDate() + Math.round(daysUntilReorder),
+        );
         reorderDeadlineDate = reorderDate.toISOString().split('T')[0];
       }
 
-      // 14-day stock projection curve
       const projectedDepletion: ProjectedStockPoint[] = [];
       for (let day = 0; day <= 14; day++) {
         const d = new Date(now);
         d.setDate(d.getDate() + day);
-        const projectedStock = Math.max(0, item.currentStock - avgDailyUse * day);
+        const projectedStock = Math.max(
+          0,
+          item.currentStock - avgDailyUse * day,
+        );
         projectedDepletion.push({
           day,
-          date: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+          date: d.toLocaleDateString('en-US', {
+            month: 'short',
+            day: 'numeric',
+          }),
           projectedStock: Number(projectedStock.toFixed(2)),
           reorderPoint: Number(dynamicReorderPoint.toFixed(2)),
         });
@@ -229,17 +252,13 @@ export class InventoryForecastService {
       return a.daysUntilReorder - b.daysUntilReorder;
     });
 
-    const criticalCount = predictions.filter((p) => p.urgency === 'CRITICAL').length;
-    const warningCount = predictions.filter((p) => p.urgency === 'WARNING').length;
-    const healthyCount = predictions.filter((p) => p.urgency === 'HEALTHY').length;
-
     return {
       outletId,
       generatedAt: now.toISOString(),
       totalItems: predictions.length,
-      criticalCount,
-      warningCount,
-      healthyCount,
+      criticalCount: predictions.filter((p) => p.urgency === 'CRITICAL').length,
+      warningCount: predictions.filter((p) => p.urgency === 'WARNING').length,
+      healthyCount: predictions.filter((p) => p.urgency === 'HEALTHY').length,
       items: predictions,
     };
   }

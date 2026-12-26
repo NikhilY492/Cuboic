@@ -81,6 +81,10 @@ export class SettingsService {
     });
   }
 
+  async findOutletById(outletId: string) {
+    return this.prisma.outlet.findUnique({ where: { id: outletId } });
+  }
+
   async updateOutlet(outletId: string, data: any) {
     return this.prisma.outlet.update({
       where: { id: outletId },

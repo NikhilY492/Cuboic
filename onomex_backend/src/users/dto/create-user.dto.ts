@@ -42,6 +42,10 @@ export class CreateUserDto {
   restaurantId?: string;
 
   @IsOptional()
+  @IsString()
+  outletId?: string;
+
+  @IsOptional()
   dashboard_config?: any;
 
   @IsOptional()

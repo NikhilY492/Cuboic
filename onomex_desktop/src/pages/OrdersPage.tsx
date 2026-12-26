@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
-import { io } from 'socket.io-client'
-import { apiClient, SOCKET_BASE } from '../api/apiClient'
+import { OrderStatus, SocketEvents } from '@onomex/shared'
+import { apiClient } from '../api/apiClient'
+import socket from '../api/socket'
 import { useAuth } from '../contexts/AuthContext'
 import { useMutationQueue } from '../hooks/useMutationQueue'
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner'
@@ -53,10 +54,11 @@ type ViewTab = 'floor' | 'all'
 type FloorFilter = 'all' | 'free' | 'occupied' | 'pending' | 'ready'
 
 const NEXT_STATUS: Record<string, string> = {
-  Pending: 'Preparing',
-  Preparing: 'Ready',
-  Ready: 'Served',
-  Served: 'Completed',
+  [OrderStatus.Pending]: OrderStatus.Confirmed,
+  [OrderStatus.Confirmed]: OrderStatus.Preparing,
+  [OrderStatus.Preparing]: OrderStatus.Ready,
+  [OrderStatus.Ready]: OrderStatus.Delivered,
+  [OrderStatus.Assigned]: OrderStatus.Delivered,
 }
 
 function toPrintable(order: RawOrder): PrintableOrder {
@@ -92,9 +94,9 @@ function toPrintable(order: RawOrder): PrintableOrder {
 }
 
 function pillClass(status: string): string {
-  if (status === 'Ready' || status === 'Completed' || status === 'Served') return 'pl'
-  if (status === 'Pending') return 'pl o'
-  if (status === 'Cancelled') return 'pl r'
+  if (status === OrderStatus.Ready || status === OrderStatus.Delivered) return 'pl'
+  if (status === OrderStatus.Pending) return 'pl o'
+  if (status === OrderStatus.Cancelled) return 'pl r'
   return 'pl b'
 }
 
@@ -143,7 +145,7 @@ export default function OrdersPage() {
     }
   }, [user?.restaurantId, user?.outletId])
 
-  const { enqueue, drain, isOnline, queue } = useMutationQueue(loadData)
+  const { enqueue, drain, conflicts, dismissConflict, isOnline, queue } = useMutationQueue(loadData)
 
   useEffect(() => {
     loadData()
@@ -162,20 +164,19 @@ export default function OrdersPage() {
   useEffect(() => {
     const rId = user?.restaurantId
     if (!rId) return
-    const token = localStorage.getItem('onomex_token') || localStorage.getItem('token')
-    const socket = io(SOCKET_BASE, { auth: { token }, transports: ['websocket', 'polling'] })
     const upsert = (ord: RawOrder) => {
       setOrders((prev) => {
         const exists = prev.some((o) => o.id === ord.id)
         return exists ? prev.map((o) => (o.id === ord.id ? ord : o)) : [ord, ...prev]
       })
     }
-    socket.on(`order:new:${rId}`, upsert)
-    socket.on(`order:updated:${rId}`, upsert)
+    const newEvt = `${SocketEvents.OrderNew}:${rId}`
+    const updEvt = `${SocketEvents.OrderUpdated}:${rId}`
+    socket.on(newEvt, upsert)
+    socket.on(updEvt, upsert)
     return () => {
-      socket.off(`order:new:${rId}`, upsert)
-      socket.off(`order:updated:${rId}`, upsert)
-      socket.disconnect()
+      socket.off(newEvt, upsert)
+      socket.off(updEvt, upsert)
     }
   }, [user?.restaurantId])
 
@@ -231,12 +232,12 @@ export default function OrdersPage() {
   const settleTable = async (order: RawOrder) => {
     if (!user?.restaurantId) return
     try {
-      await apiClient.patch(
-        '/orders/mark-paid-bulk',
-        { orderIds: [order.id] },
-        { params: { restaurantId: user.restaurantId } }
-      )
-      await advanceStatus(order, 'Completed')
+      await apiClient.patch('/orders/mark-paid-bulk', { orderIds: [order.id] })
+      if (order.status !== OrderStatus.Delivered) {
+        await advanceStatus(order, OrderStatus.Delivered)
+      } else {
+        loadData()
+      }
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Failed to settle order')
     }
@@ -293,7 +294,13 @@ export default function OrdersPage() {
 
   // Active order mapped by tableId for floor plan
   const tableCards = useMemo(() => {
-    const activeStatuses = new Set(['Pending', 'Preparing', 'Ready', 'Served', 'Assigned', 'InTransit'])
+    const activeStatuses = new Set<string>([
+      OrderStatus.Pending,
+      OrderStatus.Confirmed,
+      OrderStatus.Preparing,
+      OrderStatus.Ready,
+      OrderStatus.Assigned,
+    ])
     return tables.map((t) => {
       const activeOrder = orders.find(
         (o) => (o.tableId === t.id || o.table?.id === t.id) && activeStatuses.has(o.status)
@@ -416,6 +423,22 @@ export default function OrdersPage() {
           Refresh ⟳
         </button>
       </div>
+
+      {/* Offline 409 Conflict Alerts */}
+      {conflicts.length > 0 && (
+        <div className="card" style={{ marginBottom: 12, borderColor: 'var(--rd)' }}>
+          {conflicts.map((c) => (
+            <div key={c.id} className="bar" style={{ gap: 10 }}>
+              <span style={{ color: 'var(--rd)', fontSize: 13 }}>
+                <b>Sync Conflict (409):</b> {c.message}
+              </span>
+              <button type="button" className="btn o" onClick={() => dismissConflict(c.id)}>
+                Dismiss
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Main Content Body */}
       <div className="pbody">
@@ -759,7 +782,7 @@ export default function OrdersPage() {
               <button type="button" className="btn o" onClick={() => doPrintReceipt(inspectOrder)}>
                 Print Receipt
               </button>
-              {inspectOrder.status !== 'Completed' && inspectOrder.status !== 'Cancelled' && (
+              {inspectOrder.status !== OrderStatus.Delivered && inspectOrder.status !== OrderStatus.Cancelled && (
                 <>
                   <button
                     type="button"
@@ -783,7 +806,7 @@ export default function OrdersPage() {
                       className="btn"
                       onClick={() => settleTable(inspectOrder)}
                     >
-                      Settle &amp; Complete
+                      Settle &amp; Mark Delivered
                     </button>
                   )}
                 </>

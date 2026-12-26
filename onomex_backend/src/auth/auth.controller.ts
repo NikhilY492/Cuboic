@@ -12,6 +12,8 @@ import { UsersService } from '../users/users.service';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { resolveEffectivePermissions } from '../common/tenant';
+
 @Controller('auth')
 export class AuthController {
   constructor(
@@ -29,15 +31,20 @@ export class AuthController {
   @Get('me')
   async me(@Request() req: any) {
     const user = await this.usersService.findById(req.user.sub);
-    if (!user) return req.user; // fallback to JWT payload
+    if (!user) return req.user;
     const restaurantId =
       user.restaurantId ?? (user as any).outlet?.restaurantId ?? null;
+    const outletId = user.outletId ?? (user as any).outlet?.id ?? null;
+    const permissions = resolveEffectivePermissions(user as any);
     return {
       id: user.id,
       name: user.name,
       userId: user.user_id,
       role: user.role,
       restaurantId,
+      outletId,
+      customRoleId: user.customRoleId ?? null,
+      permissions,
       email: user.email ?? null,
       phone: user.phone ?? null,
       image_url: user.image_url ?? null,

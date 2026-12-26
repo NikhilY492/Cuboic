@@ -9,12 +9,18 @@ import {
 import { Type } from 'class-transformer';
 
 export class RecipeIngredientDto {
+  @IsOptional()
   @IsString()
-  inventoryItemId: string;
+  ingredientId?: string;
+
+  /** Legacy compatibility field; auto-resolves to canonical Ingredient */
+  @IsOptional()
+  @IsString()
+  inventoryItemId?: string;
 
   @IsNumber()
   @Min(0.001)
-  quantity: number; // per 1 unit of menu item
+  quantity: number;
 }
 
 export class UpsertRecipeDto {

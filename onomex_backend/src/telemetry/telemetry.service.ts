@@ -25,12 +25,14 @@ export class TelemetryService {
     robotId: string;
     battery: number;
     location: { x: number; y: number };
+    speed?: number;
     status?: string;
   }) {
     return this.prisma.robotTelemetry.create({
       data: {
         robotId: data.robotId,
         battery: data.battery,
+        speed: data.speed ?? null,
         location: data.location,
         status: (data.status ?? 'Idle') as RobotStatus,
       },

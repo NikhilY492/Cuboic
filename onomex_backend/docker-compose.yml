@@ -1,8 +1,8 @@
 services:
   backend:
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: onomex_backend/Dockerfile
     ports:
       - "3000:3000"
     env_file:
@@ -11,8 +11,8 @@ services:
 
   customer:
     build:
-      context: ../onomex_customer
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: onomex_customer/Dockerfile
     ports:
       - "8082:80"
     restart: always

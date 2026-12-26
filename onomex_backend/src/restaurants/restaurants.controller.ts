@@ -5,14 +5,19 @@ import {
   Patch,
   Body,
   Param,
+  Query,
   NotFoundException,
   UseGuards,
+  Req,
 } from '@nestjs/common';
+import { Permission, SocketEvents } from '@onomex/shared';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
+import { RequirePermissions } from '../auth/decorators/permissions.decorator';
 import { EventsGateway } from '../events/events.gateway';
 import { RestaurantsService } from './restaurants.service';
+import { assertTenantAccess } from '../common/tenant';
 
 @Controller('restaurants')
 export class RestaurantsController {
@@ -21,52 +26,66 @@ export class RestaurantsController {
     private readonly eventsGateway: EventsGateway,
   ) {}
 
-  // GET /restaurants
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('Admin', 'Owner')
+  @Roles('Admin')
   @Get()
   async getAll() {
     return this.restaurantsService.findAll();
   }
 
-  // GET /restaurants/:id/tables
   @Get(':id/tables')
-  async getTables(@Param('id') id: string) {
-    return this.restaurantsService.findTables(id);
+  async getTables(
+    @Param('id') id: string,
+    @Query('outletId') outletId?: string,
+  ) {
+    return this.restaurantsService.findTables(id, outletId);
   }
 
-  // GET /restaurants/:id
   @Get(':id')
-  async getById(@Param('id') id: string) {
-    const restaurant = await this.restaurantsService.findById(id);
-
+  async getById(
+    @Param('id') id: string,
+    @Query('outletId') outletId?: string,
+  ) {
+    const restaurant = await this.restaurantsService.findById(id, outletId);
     if (!restaurant) {
       throw new NotFoundException('Restaurant not found');
     }
-
     return restaurant;
   }
 
-  // PATCH /restaurants/:id
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('Owner', 'Admin')
+  @RequirePermissions(Permission.ManageSettings)
   @Patch(':id')
-  async update(@Param('id') id: string, @Body() body: any) {
+  async update(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    assertTenantAccess(req.user, id);
     return this.restaurantsService.update(id, body);
   }
 
-  // POST /restaurants/:id/call-captain
   @Post(':id/call-captain')
   async callCaptain(
     @Param('id') id: string,
-    @Body() body: { tableId?: string; tableName?: string },
+    @Body() body: { tableId?: string; tableName?: string; outletId?: string },
   ) {
-    this.eventsGateway.emitToRestaurant(id, 'callCaptain', {
-      tableId: body.tableId,
-      tableName: body.tableName,
-      timestamp: new Date().toISOString(),
-      message: `Customer at ${body.tableName || 'a table'} needs the Captain!`,
-    });
+    const outletId =
+      body.outletId ??
+      (await this.restaurantsService.resolveTableOutletId(body.tableId));
+    this.eventsGateway.emitToRestaurant(
+      id,
+      SocketEvents.CallCaptain,
+      {
+        tableId: body.tableId,
+        tableName: body.tableName,
+        outletId,
+        timestamp: new Date().toISOString(),
+        message: `Customer at ${body.tableName || 'a table'} needs the Captain!`,
+      },
+      outletId,
+    );
     return { success: true };
   }
 }

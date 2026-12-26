@@ -1,6 +1,8 @@
 import { Injectable, CanActivate, ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { STAFF_EXPANDED_ROLES, UserRole } from '@onomex/shared';
 import { ROLES_KEY } from '../decorators/roles.decorator';
+import { PERMISSIONS_KEY } from '../decorators/permissions.decorator';
 
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -11,24 +13,35 @@ export class RolesGuard implements CanActivate {
       ROLES_KEY,
       [context.getHandler(), context.getClass()],
     );
-    if (!requiredRoles || requiredRoles.length === 0) return true;
+    const requiredPermissions = this.reflector.getAllAndOverride<string[]>(
+      PERMISSIONS_KEY,
+      [context.getHandler(), context.getClass()],
+    );
 
     const { user } = context.switchToHttp().getRequest();
 
-    let allowedRoles = [...requiredRoles];
-    if (allowedRoles.includes('Staff')) {
-      allowedRoles = [
-        ...allowedRoles,
-        'Manager',
-        'Captain',
-        'Cashier',
-        'Waiter',
-        'Kitchen',
-      ];
+    if (requiredRoles && requiredRoles.length > 0) {
+      let allowedRoles = [...requiredRoles];
+      if (allowedRoles.includes(UserRole.Staff)) {
+        allowedRoles = [...allowedRoles, ...STAFF_EXPANDED_ROLES];
+      }
+
+      const roleAllowed = allowedRoles
+        .map((r) => r.toLowerCase())
+        .includes(user?.role?.toLowerCase());
+      if (!roleAllowed) return false;
     }
 
-    return allowedRoles
-      .map((r) => r.toLowerCase())
-      .includes(user?.role?.toLowerCase());
+    if (requiredPermissions && requiredPermissions.length > 0) {
+      if (user?.role === UserRole.Admin || user?.role === UserRole.Owner) {
+        return true;
+      }
+      const userPermissions: string[] = Array.isArray(user?.permissions)
+        ? user.permissions
+        : [];
+      return requiredPermissions.every((perm) => userPermissions.includes(perm));
+    }
+
+    return true;
   }
 }

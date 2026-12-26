@@ -38,7 +38,9 @@ function GeofenceClearedSentinel({ onCleared }: { onCleared: () => void }) {
 export function MenuPage() {
     const [params, setParams] = useSearchParams();
     const restaurantId = params.get('r') ?? '';
+    const outletParam = params.get('o') ?? '';
     const tableId = params.get('t') ?? '';
+    const [resolvedOutletId, setResolvedOutletId] = useState<string>(outletParam);
 
     const [restaurantName, setRestaurantName] = useState('Restaurant');
     const [categories, setCategories] = useState<Category[]>([]);
@@ -118,13 +120,13 @@ export function MenuPage() {
 
     useEffect(() => {
         if (restaurantId && tableId && String(tableId).toLowerCase() !== 'takeaway_virtual') {
-            checkSession(restaurantId, tableId).then(s => {
+            checkSession(restaurantId, tableId, resolvedOutletId || undefined).then(s => {
                 setDbSessionId(s.id);
             }).catch(err => console.error('Failed to check session', err));
         } else {
             setDbSessionId(null);
         }
-    }, [restaurantId, tableId]);
+    }, [restaurantId, tableId, resolvedOutletId]);
 
     const handleTableSelect = (newTableId: string) => {
         if (activeOrders.length > 0) {
@@ -202,13 +204,16 @@ export function MenuPage() {
     };
 
     const goToCheckout = (tId: string, tLabel: string, customer: Customer) => {
+        const isTakeaway = tId === 'takeaway_virtual' || tLabel.toLowerCase() === 'takeaway';
         navigate('/checkout', {
             state: {
                 items: cart.items,
                 total: cart.total,
                 restaurantId,
+                outletId: resolvedOutletId || undefined,
                 tableId: tId,
                 tableLabel: tLabel,
+                orderType: isTakeaway ? 'Takeaway' : 'DineIn',
                 sessionId: dbSessionId || SESSION_ID,
                 customerId: customer.id,
                 paymentStrategy
@@ -265,9 +270,18 @@ export function MenuPage() {
     /* load restaurant + categories once */
     useEffect(() => {
         if (!restaurantId) return;
-        Promise.all([getRestaurant(restaurantId), getCategories(restaurantId)]).then(([rest, cats]) => {
+        Promise.all([
+            getRestaurant(restaurantId, outletParam || undefined),
+            getCategories(restaurantId),
+        ]).then(([rest, cats]) => {
             setRestaurantName(rest.name);
             setPaymentStrategy(rest.paymentStrategy ?? 'PayPerOrder');
+            const tblMatch = tableId
+                ? rest.tables?.find(t => t.id === tableId)
+                : undefined;
+            const nextOutletId =
+                outletParam || tblMatch?.outletId || rest.activeOutletId || '';
+            setResolvedOutletId(nextOutletId);
             // Store geofence config from restaurant
             setGeofenceConfig({
                 lat: rest.latitude ?? null,
@@ -316,10 +330,10 @@ export function MenuPage() {
     useEffect(() => {
         if (!restaurantId) return;
         setLoading(true);
-        getMenuItems(restaurantId, undefined)
+        getMenuItems(restaurantId, undefined, resolvedOutletId || undefined)
             .then(data => setAllItems(data))
             .finally(() => setLoading(false));
-    }, [restaurantId]);
+    }, [restaurantId, resolvedOutletId]);
 
     /* search: matches item name, description, or category name */
     const searchLower = searchQuery.trim().toLowerCase();
@@ -749,6 +763,7 @@ export function MenuPage() {
 
             <CustomerAuthModal
                 open={authOpen}
+                restaurantId={restaurantId}
                 onClose={() => setAuthOpen(false)}
                 onSuccess={handleAuthSuccess}
             />

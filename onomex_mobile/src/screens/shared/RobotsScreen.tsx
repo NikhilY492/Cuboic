@@ -125,15 +125,21 @@ export function RobotsScreen() {
                                 </View>
                             )}
 
-                            {/* Location */}
-                            {robot.location && (
-                                <View style={styles.locationContainer}>
-                                    <Feather name="map-pin" size={12} color={colors.textDim} />
-                                    <Text style={[styles.location, { color: colors.textDim }]}>
-                                        ({robot.location.x?.toFixed(1)}, {robot.location.y?.toFixed(1)})
-                                    </Text>
-                                </View>
-                            )}
+                            {/* Location & Speed */}
+                            <View style={styles.locationContainer}>
+                                <Feather name="activity" size={12} color={colors.textDim} />
+                                <Text style={[styles.location, { color: colors.textDim }]}>
+                                    {(robot.speed ?? 0).toFixed(2)} m/s
+                                </Text>
+                                {robot.location && (
+                                    <>
+                                        <Feather name="map-pin" size={12} color={colors.textDim} style={{ marginLeft: 10 }} />
+                                        <Text style={[styles.location, { color: colors.textDim }]}>
+                                            ({robot.location.x?.toFixed(1)}, {robot.location.y?.toFixed(1)})
+                                        </Text>
+                                    </>
+                                )}
+                            </View>
                         </View>
                     ))}
                 </View>

@@ -6,6 +6,7 @@ import {
   IsInt,
   Min,
   ArrayMinSize,
+  IsOptional,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -30,8 +31,12 @@ class DeliveryStopDto {
 
 export class CreateDeliveryDto {
   @IsString()
-  @IsNotEmpty()
-  restaurantId: string;
+  @IsOptional()
+  restaurantId?: string;
+
+  @IsString()
+  @IsOptional()
+  outletId?: string;
 
   @IsString()
   @IsNotEmpty()

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { Alert } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import NetInfo from '@react-native-community/netinfo';
 import { ordersApi } from '../api/orders';
@@ -129,7 +130,10 @@ export function useMutationQueue() {
         isDraining.current = false;
         
         if (conflictCount > 0) {
-            console.warn(`[Queue] ${conflictCount} change(s) could not be applied — order was modified while offline.`);
+            Alert.alert(
+                'Sync Conflict',
+                `${conflictCount} queued change(s) could not be applied because the order was updated elsewhere. Please review the latest order state.`,
+            );
         }
     }, [isOnline]);
 

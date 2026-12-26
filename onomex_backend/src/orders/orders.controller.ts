@@ -8,7 +8,10 @@ import {
   Query,
   UseGuards,
   Req,
+  NotFoundException,
 } from '@nestjs/common';
+import { PaymentMethod } from '@prisma/client';
+import { Permission } from '@onomex/shared';
 import { OrdersService } from './orders.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
@@ -16,21 +19,33 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
+import { RequirePermissions } from '../auth/decorators/permissions.decorator';
+import {
+  assertTenantAccess,
+  resolveEffectiveOutletId,
+  resolveTenantRestaurantId,
+} from '../common/tenant';
 
 @Controller('orders')
 export class OrdersController {
   constructor(private readonly ordersService: OrdersService) {}
 
+  @UseGuards(OptionalJwtAuthGuard)
   @Post()
-  create(@Body() dto: CreateOrderDto) {
-    return this.ordersService.create(dto);
+  create(@Req() req: any, @Body() dto: CreateOrderDto) {
+    if (req.user) {
+      assertTenantAccess(req.user, dto.restaurantId);
+    }
+    return this.ordersService.create(dto, req.user?.sub);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('Staff', 'Owner', 'Admin', 'Manager')
   @Get('summary')
-  getSummary(@Req() req: any) {
-    return this.ordersService.getSummary(req.user.restaurantId);
+  getSummary(@Req() req: any, @Query('outletId') outletId?: string) {
+    const restaurantId = resolveTenantRestaurantId(req.user);
+    const resolvedOutlet = resolveEffectiveOutletId(req.user, outletId);
+    return this.ordersService.getSummary(restaurantId, resolvedOutlet);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -42,8 +57,9 @@ export class OrdersController {
     @Query('sessionId') sessionId?: string,
     @Query('phone') phone?: string,
   ) {
+    const restaurantId = resolveTenantRestaurantId(req.user);
     return this.ordersService.getUnpaidSummary(
-      req.user.restaurantId,
+      restaurantId,
       customerId,
       sessionId,
       phone,
@@ -53,39 +69,59 @@ export class OrdersController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('Staff', 'Owner', 'Admin', 'Manager')
   @Get('unpaid-groups')
-  getUnpaidGroups(@Req() req: any) {
-    return this.ordersService.getUnpaidGroups(req.user.restaurantId);
+  getUnpaidGroups(@Req() req: any, @Query('outletId') outletId?: string) {
+    const restaurantId = resolveTenantRestaurantId(req.user);
+    const resolvedOutlet = resolveEffectiveOutletId(req.user, outletId);
+    return this.ordersService.getUnpaidGroups(restaurantId, resolvedOutlet);
   }
 
   @Get('check-session')
   checkSession(
     @Query('restaurantId') restaurantId: string,
     @Query('tableId') tableId: string,
+    @Query('outletId') outletId?: string,
   ) {
-    return this.ordersService.getOrCreateSession(restaurantId, tableId);
+    return this.ordersService.getOrCreateSession(
+      restaurantId,
+      tableId,
+      outletId,
+    );
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('Staff', 'Owner')
+  @Roles('Staff', 'Owner', 'Admin')
   @Patch('session/:id/close')
   closeSession(@Param('id') id: string) {
     return this.ordersService.closeSession(id);
   }
 
+  @UseGuards(OptionalJwtAuthGuard)
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.ordersService.findOne(id);
+  async findOne(@Req() req: any, @Param('id') id: string) {
+    const order = await this.ordersService.findOne(id);
+    if (!order) throw new NotFoundException('Order not found');
+    if (req.user) {
+      assertTenantAccess(req.user, order.restaurantId);
+    }
+    return order;
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('Staff', 'Owner', 'Admin', 'Manager')
   @Get()
-  findAll(@Req() req: any, @Query('status') status?: string) {
-    return this.ordersService.findAll(req.user.restaurantId, status);
+  findAll(
+    @Req() req: any,
+    @Query('status') status?: string,
+    @Query('outletId') outletId?: string,
+  ) {
+    const restaurantId = resolveTenantRestaurantId(req.user);
+    const resolvedOutlet = resolveEffectiveOutletId(req.user, outletId);
+    return this.ordersService.findAll(restaurantId, status, resolvedOutlet);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('Staff', 'Owner', 'Manager', 'Captain')
+  @Roles('Staff', 'Owner', 'Manager', 'Captain', 'Admin')
+  @RequirePermissions(Permission.ModifyOrders)
   @Post('merge')
   mergeOrders(
     @Body()
@@ -101,39 +137,62 @@ export class OrdersController {
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('Staff', 'Owner')
+  @Roles('Staff', 'Owner', 'Admin')
   @Patch(':id/status')
-  updateStatus(@Param('id') id: string, @Body() dto: UpdateOrderStatusDto) {
+  async updateStatus(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body() dto: UpdateOrderStatusDto,
+  ) {
+    const existing = await this.ordersService.findOne(id);
+    if (!existing) throw new NotFoundException('Order not found');
+    assertTenantAccess(req.user, existing.restaurantId);
     return this.ordersService.updateStatus(id, dto);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('Staff', 'Owner', 'Admin', 'Manager')
   @Patch(':id/table')
-  updateTable(@Param('id') id: string, @Body('tableId') tableId: string) {
+  async updateTable(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body('tableId') tableId: string,
+  ) {
+    const existing = await this.ordersService.findOne(id);
+    if (!existing) throw new NotFoundException('Order not found');
+    assertTenantAccess(req.user, existing.restaurantId);
     return this.ordersService.updateTable(id, tableId);
   }
 
   @UseGuards(OptionalJwtAuthGuard)
   @Patch(':id/cancel')
-  cancelOrder(
+  async cancelOrder(
     @Param('id') id: string,
     @Body('version') version: number | undefined,
     @Req() req: any,
   ) {
+    const existing = await this.ordersService.findOne(id);
+    if (!existing) throw new NotFoundException('Order not found');
+    if (req.user) {
+      assertTenantAccess(req.user, existing.restaurantId);
+    }
     return this.ordersService.cancelOrder(id, req.user?.sub, version);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('Staff', 'Owner')
+  @Roles('Staff', 'Owner', 'Admin')
+  @RequirePermissions(Permission.ModifyOrders)
   @Patch(':id/items')
-  updateItems(
+  async updateItems(
     @Param('id') id: string,
     @Body('items') items: Array<{ itemId: string; quantity: number }>,
     @Body('notes') notes: string | undefined,
     @Body('version') version: number | undefined,
     @Req() req: any,
   ) {
+    const existing = await this.ordersService.findOne(id);
+    if (!existing) throw new NotFoundException('Order not found');
+    assertTenantAccess(req.user, existing.restaurantId);
     return this.ordersService.updateItems(
       id,
       items,
@@ -146,32 +205,58 @@ export class OrdersController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('Staff', 'Owner', 'Admin', 'Manager')
   @Patch(':id/confirm')
-  confirmDelivery(@Param('id') id: string) {
+  async confirmDelivery(@Req() req: any, @Param('id') id: string) {
+    const existing = await this.ordersService.findOne(id);
+    if (!existing) throw new NotFoundException('Order not found');
+    assertTenantAccess(req.user, existing.restaurantId);
     return this.ordersService.confirmDelivery(id);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('Staff', 'Owner', 'Waiter')
+  @Roles('Staff', 'Owner', 'Waiter', 'Admin')
   @Patch(':id/deliver-items')
-  deliverItems(@Param('id') id: string, @Body('itemIds') itemIds: string[]) {
+  async deliverItems(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body('itemIds') itemIds: string[],
+  ) {
+    const existing = await this.ordersService.findOne(id);
+    if (!existing) throw new NotFoundException('Order not found');
+    assertTenantAccess(req.user, existing.restaurantId);
     return this.ordersService.markItemsDelivered(id, itemIds);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('Staff', 'Owner')
+  @Roles('Staff', 'Owner', 'Admin')
+  @RequirePermissions(Permission.SettlePayments)
   @Patch(':id/pay')
-  markAsPaid(@Param('id') id: string, @Req() req: any) {
-    return this.ordersService.markAsPaid(id, req.user.sub);
+  async markAsPaid(
+    @Param('id') id: string,
+    @Body('method') method: PaymentMethod | undefined,
+    @Body('transactionId') transactionId: string | undefined,
+    @Req() req: any,
+  ) {
+    const existing = await this.ordersService.findOne(id);
+    if (!existing) throw new NotFoundException('Order not found');
+    assertTenantAccess(req.user, existing.restaurantId);
+    return this.ordersService.markAsPaid(id, req.user.sub, method, transactionId);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('Staff', 'Owner', 'Admin', 'Manager')
+  @RequirePermissions(Permission.SettlePayments)
   @Patch('mark-paid-bulk')
-  markPaidBulk(@Body('orderIds') orderIds: string[], @Req() req: any) {
+  markPaidBulk(
+    @Body('orderIds') orderIds: string[],
+    @Body('method') method: PaymentMethod | undefined,
+    @Req() req: any,
+  ) {
+    const restaurantId = resolveTenantRestaurantId(req.user);
     return this.ordersService.markPaidBulk(
-      req.user.restaurantId,
+      restaurantId,
       orderIds,
       req.user.sub,
+      method,
     );
   }
 }

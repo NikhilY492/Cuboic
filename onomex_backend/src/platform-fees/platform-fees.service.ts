@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 
 const FEE_THRESHOLD = 100;
@@ -8,22 +8,29 @@ const FEE_AMOUNT = 5;
 export class PlatformFeesService {
   constructor(private prisma: PrismaService) {}
 
-  /** Called after an order is created. Creates a ₹5 fee if total > ₹100. */
   async createIfEligible(
     restaurantId: string,
     orderId: string,
     orderTotal: number,
+    outletId?: string | null,
   ) {
     if (orderTotal <= FEE_THRESHOLD) return null;
 
-    return this.prisma.platformFee.create({
-      data: { restaurantId, orderId, amount: FEE_AMOUNT },
+    return this.prisma.platformFee.upsert({
+      where: { orderId },
+      update: { isVoided: false, amount: FEE_AMOUNT },
+      create: {
+        restaurantId,
+        outletId: outletId ?? null,
+        orderId,
+        amount: FEE_AMOUNT,
+      },
     });
   }
 
   findAll(restaurantId: string) {
     return this.prisma.platformFee.findMany({
-      where: { restaurantId },
+      where: { restaurantId, isVoided: false },
       include: {
         order: { select: { id: true, total: true, createdAt: true } },
       },
@@ -33,7 +40,7 @@ export class PlatformFeesService {
 
   async getSummary(restaurantId: string) {
     const fees = await this.prisma.platformFee.findMany({
-      where: { restaurantId },
+      where: { restaurantId, isVoided: false },
       select: { amount: true, isPaid: true },
     });
 
@@ -46,6 +53,12 @@ export class PlatformFeesService {
     const unpaidCount = fees.filter((f) => !f.isPaid).length;
 
     return { totalOwed, totalPaid, unpaidCount };
+  }
+
+  async findById(id: string) {
+    const fee = await this.prisma.platformFee.findUnique({ where: { id } });
+    if (!fee) throw new NotFoundException('Platform fee not found');
+    return fee;
   }
 
   async markAsPaid(feeId: string) {

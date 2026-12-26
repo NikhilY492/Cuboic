@@ -21,6 +21,7 @@ export function DeliveriesScreen() {
     const { colors, isDark } = useTheme();
     const insets = useSafeAreaInsets();
     const restaurantId = user?.restaurantId ?? '';
+    const outletId = user?.outletId ?? undefined;
 
     const [tab, setTab] = useState<'active' | 'history'>('active');
     const [active, setActive] = useState<Delivery[]>([]);
@@ -40,23 +41,24 @@ export function DeliveriesScreen() {
         if (!restaurantId) return;
         try {
             const [activeRes, allRes, robotsRes, ordersRes] = await Promise.all([
-                deliveriesApi.findActive(restaurantId),
-                deliveriesApi.findAll(restaurantId),
-                robotsApi.findAll(restaurantId),
-                ordersApi.findAll(restaurantId, 'Ready'),
+                deliveriesApi.findActive(restaurantId, outletId),
+                deliveriesApi.findAll(restaurantId, outletId),
+                robotsApi.findAll(restaurantId, outletId),
+                ordersApi.findAll(restaurantId, 'Ready', outletId),
             ]);
             setActive(activeRes);
             setHistory(allRes.filter(d => d.status !== 'InTransit'));
             setRobots(robotsRes);
             setReadyOrders(ordersRes);
         } catch { /* ignore */ }
-    }, [restaurantId]);
+    }, [restaurantId, outletId]);
 
     useEffect(() => { load().finally(() => setLoading(false)); }, [load]);
 
     useSocketEvent(restaurantId, {
         'delivery:started': () => load(),
         'delivery:updated': () => load(),
+        'delivery:cancelled': () => load(),
         'order:updated': () => load(),
     });
 
@@ -95,6 +97,7 @@ export function DeliveriesScreen() {
         try {
             await deliveriesApi.create({
                 restaurantId,
+                outletId,
                 robotId: selectedRobot,
                 stops: stops.map(s => ({
                     orderId: s.orderId,
@@ -115,7 +118,9 @@ export function DeliveriesScreen() {
         }
     };
 
-    const idleRobots = robots.filter(r => r.status === 'Idle');
+    const idleRobots = robots.filter(
+        r => r.status === 'Idle' && r.isOnline && r.mode === 'Automatic'
+    );
     const selectedRobotObj = robots.find(r => r.id === selectedRobot);
     const displayList = tab === 'active' ? active : history;
 
@@ -164,12 +169,30 @@ export function DeliveriesScreen() {
                 keyExtractor={item => item.id}
                 contentContainerStyle={styles.list}
                 refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}
-                renderItem={({ item }) => (
+                renderItem={({ item }) => {
+                    const robotName = robots.find(r => r.id === item.robotId)?.name ?? item.robotId.slice(-6);
+                    return (
                     <View style={[styles.delivCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                         <View style={styles.delivHeader}>
-                            <Text style={[styles.delivId, { color: colors.text }]}>#{item.id.slice(-6).toUpperCase()}</Text>
+                            <Text style={[styles.delivId, { color: colors.text }]}>{robotName} · #{item.id.slice(-6).toUpperCase()}</Text>
                             <StatusBadge status={item.status} />
                             <Text style={[styles.delivTime, { color: colors.textDim }]}>{new Date(item.createdAt).toLocaleTimeString()}</Text>
+                            {tab === 'active' && (
+                                <TouchableOpacity
+                                    onPress={() => {
+                                        Alert.alert('Abort Dispatch?', 'Frees robot cabinets and returns undelivered orders to Ready.', [
+                                            { text: 'Cancel', style: 'cancel' },
+                                            {
+                                                text: 'Abort',
+                                                style: 'destructive',
+                                                onPress: () => deliveriesApi.cancel(item.id, 'OPERATOR_ABORT').then(load).catch(() => Alert.alert('Error', 'Failed to abort dispatch')),
+                                            },
+                                        ]);
+                                    }}
+                                >
+                                    <Text style={{ color: colors.red, fontWeight: '700', fontSize: 12 }}>Abort</Text>
+                                </TouchableOpacity>
+                            )}
                         </View>
                         {item.stops.map((stop, si) => (
                             <View key={si} style={[styles.stop, { borderTopColor: colors.border }]}>
@@ -190,7 +213,8 @@ export function DeliveriesScreen() {
                             </View>
                         ))}
                     </View>
-                )}
+                    );
+                }}
                 ListEmptyComponent={
                     <View style={styles.empty}>
                         <Feather name="cpu" size={48} color={colors.textMuted} />

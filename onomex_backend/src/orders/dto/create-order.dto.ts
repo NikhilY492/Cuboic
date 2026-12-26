@@ -6,6 +6,7 @@ import {
   IsInt,
   Min,
   IsOptional,
+  IsIn,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -33,8 +34,8 @@ export class CreateOrderDto {
   tableId: string;
 
   @IsString()
-  @IsNotEmpty()
-  customerSessionId: string;
+  @IsOptional()
+  customerSessionId?: string;
 
   @IsString()
   @IsOptional()
@@ -42,12 +43,19 @@ export class CreateOrderDto {
 
   @IsString()
   @IsOptional()
-  orderType?: string; // DineIn | Takeaway | Delivery
+  @IsIn(['DineIn', 'Takeaway'])
+  orderType?: 'DineIn' | 'Takeaway';
 
   @IsString()
   @IsOptional()
   notes?: string;
 
+  @IsString()
+  @IsOptional()
+  @IsIn(['Cash', 'Card', 'UPI', 'Gateway'])
+  paymentMethod?: 'Cash' | 'Card' | 'UPI' | 'Gateway';
+
+  /** Ignored for unauthenticated QR guests; honored only for staff POS with SettlePayments */
   @IsString()
   @IsOptional()
   paymentStatus?: string;

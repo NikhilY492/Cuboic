@@ -45,6 +45,10 @@ export class UpdateUserDto {
   restaurantId?: string;
 
   @IsOptional()
+  @IsString()
+  outletId?: string;
+
+  @IsOptional()
   dashboard_config?: any;
 
   @IsOptional()

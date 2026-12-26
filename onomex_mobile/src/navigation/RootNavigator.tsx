@@ -214,7 +214,7 @@ export function RootNavigator() {
     }
 
     return (
-        <SocketProvider restaurantId={user?.restaurantId}>
+        <SocketProvider restaurantId={user?.restaurantId} outletId={user?.outletId}>
             <NavigationContainer>
                 <Stack.Navigator
                     screenOptions={{

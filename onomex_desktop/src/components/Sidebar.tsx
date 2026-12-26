@@ -6,6 +6,7 @@ const FULL_NAV_ITEMS = [
   { path: '/dashboard', key: 'dashboard', label: 'Dashboard', roles: ['Admin', 'Owner', 'Manager', 'Cashier'] },
   { path: '/pos', key: 'pos', label: 'POS Terminal', roles: ['Admin', 'Owner', 'Manager', 'Cashier', 'Waiter'] },
   { path: '/orders', key: 'orders', label: 'Orders', roles: ['Admin', 'Owner', 'Manager', 'Cashier', 'Waiter', 'Kitchen'] },
+  { path: '/deliveries', key: 'bot', label: 'Robots', roles: ['Admin', 'Owner', 'Manager', 'Captain', 'Cashier', 'Waiter', 'Staff'] },
   { path: '/inventory', key: 'inventory', label: 'Inventory', roles: ['Admin', 'Owner', 'Manager'] },
   { path: '/recipes', key: 'recipes', label: 'Recipes', roles: ['Admin', 'Owner', 'Manager'] },
   { path: '/customers', key: 'crm', label: 'CRM', roles: ['Admin', 'Owner', 'Manager'] },

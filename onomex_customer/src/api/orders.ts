@@ -1,3 +1,4 @@
+import type { OrderStatus, OrderType } from '@onomex/shared';
 import api from './client';
 
 export interface OrderItem {
@@ -7,22 +8,23 @@ export interface OrderItem {
 
 export interface PlaceOrderPayload {
     restaurantId: string;
+    outletId?: string;
     tableId: string;
+    orderType?: OrderType;
     customerId?: string;
     customerSessionId: string;
     notes?: string;
     items: OrderItem[];
-    paymentStatus?: 'Pending' | 'Paid';
 }
 
-// Matches the backend Order schema exactly
 export interface Order {
     id: string;
     restaurantId: string;
+    outletId?: string | null;
     tableId: string | { id: string; table_number: number };
     table?: { id: string; table_number: number };
-    /** Backend field name is `status` (not order_status) */
-    status: 'Pending' | 'Confirmed' | 'Preparing' | 'Ready' | 'Assigned' | 'Delivered' | 'Cancelled';
+    orderType?: OrderType;
+    status: OrderStatus;
     notes?: string;
     items: Array<{
         name: string;
@@ -30,8 +32,14 @@ export interface Order {
         unit_price?: number;
         unitPrice?: number;
     }>;
+    payment?: {
+        id: string;
+        status: 'Pending' | 'Paid' | 'Refunded' | 'Failed';
+        method: string;
+        amount: number;
+    } | null;
     customerId?: string;
-    customer_session_id: string;
+    customer_session_id?: string | null;
     subtotal: number;
     tax: number;
     total: number;
@@ -50,18 +58,17 @@ export const updateOrderTable = (id: string, tableId: string) =>
 export const cancelOrder = (id: string) =>
     api.patch<Order>(`/orders/${id}/cancel`).then(r => r.data);
 
-export const getUnpaidSummary = (restaurantId: string, customerId?: string, sessionId?: string) =>
-    api.get<{ count: number; total: number; orderIds: string[] }>('/orders/unpaid-summary', {
-        params: { restaurantId, customerId, sessionId }
-    }).then(r => r.data);
-
-export const markPaidBulk = (restaurantId: string, orderIds: string[]) =>
-    api.patch<{ success: boolean; count: number }>('/orders/mark-paid-bulk', {
-        restaurantId,
-        orderIds
-    }).then(r => r.data);
-
-export const checkSession = (restaurantId: string, tableId: string) =>
-    api.get<{ id: string; status: string }>('/orders/check-session', {
-        params: { restaurantId, tableId }
-    }).then(r => r.data);
+export const checkSession = (
+    restaurantId: string,
+    tableId: string,
+    outletId?: string,
+) =>
+    api
+        .get<{ id: string; status: string }>('/orders/check-session', {
+            params: {
+                restaurantId,
+                tableId,
+                ...(outletId ? { outletId } : {}),
+            },
+        })
+        .then(r => r.data);

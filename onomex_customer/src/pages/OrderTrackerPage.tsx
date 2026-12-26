@@ -1,12 +1,11 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { getOrder, cancelOrder, getUnpaidSummary, markPaidBulk, type Order } from '../api/orders';
+import { getOrder, cancelOrder, type Order } from '../api/orders';
 import { getRestaurant } from '../api/menu';
 import { useSocket } from '../hooks/useSocket';
 import { StatusTimeline } from '../components/StatusTimeline';
 import { ConfirmCancelModal } from '../components/ConfirmCancelModal';
 import { getCustomer } from '../utils/auth';
-import { getSessionId } from '../utils/session';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import './OrderTrackerPage.css';
@@ -23,8 +22,6 @@ export function OrderTrackerPage() {
     const [cancelModalOpen, setCancelModalOpen] = useState(false);
     const [cancelling, setCancelling] = useState(false);
     const [customerName, setCustomerName] = useState('');
-    const [unpaidSummary, setUnpaidSummary] = useState<{ total: number; count: number; orderIds: string[] } | null>(null);
-    const [settling, setSettling] = useState(false);
 
     useEffect(() => {
         const c = getCustomer();
@@ -63,20 +60,6 @@ export function OrderTrackerPage() {
             .finally(() => setLoading(false));
     }, [orderId]);
 
-    const fetchUnpaidSummary = useCallback(() => {
-        if (!order || !order.restaurantId) return;
-        const sid = getSessionId();
-        getUnpaidSummary(order.restaurantId, order.customerId || undefined, sid)
-            .then(data => {
-                if (data.total > 0) {
-                    setUnpaidSummary(data);
-                } else {
-                    setUnpaidSummary(null);
-                }
-            })
-            .catch(err => console.error('Failed to fetch unpaid summary:', err));
-    }, [order]);
-
     // Initial fetch
     useEffect(() => { fetchOrder(); }, [fetchOrder]);
 
@@ -87,18 +70,13 @@ export function OrderTrackerPage() {
 
         const interval = setInterval(() => {
             fetchOrder();
-            fetchUnpaidSummary();
         }, 10_000);
 
         return () => clearInterval(interval);
-    }, [orderId, order?.status, order?.restaurantId, fetchOrder, fetchUnpaidSummary]);
-
-    useEffect(() => {
-        if (order) fetchUnpaidSummary();
-    }, [order, fetchUnpaidSummary]);
+    }, [orderId, order?.status, order?.restaurantId, fetchOrder]);
 
     // Real-time updates via WebSocket — still active for instant pushes
-    const socketRef = useSocket(order?.restaurantId?.toString() ?? null);
+    const socketRef = useSocket(order?.restaurantId?.toString() ?? null, order?.outletId ?? null);
     useEffect(() => {
         const socket = socketRef.current;
         if (!socket || !orderId || !order?.restaurantId) return;
@@ -113,23 +91,6 @@ export function OrderTrackerPage() {
         socket.on(eventName, handler);
         return () => { socket.off(eventName, handler); };
     }, [socketRef, orderId, order?.restaurantId]);
-
-    const handleSettleAll = async () => {
-        if (!unpaidSummary || !order?.restaurantId || settling) return;
-        if (!window.confirm(`Settle all ${unpaidSummary.count} outstanding orders (₹${unpaidSummary.total.toFixed(2)})?`)) return;
-
-        setSettling(true);
-        try {
-            await markPaidBulk(order.restaurantId, unpaidSummary.orderIds);
-            fetchUnpaidSummary(); // Refresh status
-            alert('Payment settled successfully!');
-        } catch (err) {
-            console.error('Settlement failed:', err);
-            alert('Failed to settle payment. Please try at the counter.');
-        } finally {
-            setSettling(false);
-        }
-    };
 
     if (loading) return <div className="tracker-page"><div className="spinner-center"><div className="spinner" /></div></div>;
     if (error || !order) return (
@@ -286,30 +247,16 @@ export function OrderTrackerPage() {
                     </div>
                 </section>
                 
-                {!isCancelled && unpaidSummary && unpaidSummary.total > 0 && (
+                {!isCancelled && order.payment?.status !== 'Paid' && (
                     <section className="tracker-section card unpaid-highlight" style={{ borderColor: 'var(--primary)', borderWidth: '2px', background: 'var(--surface2)' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <div>
-                                <h2 className="tracker-section__title" style={{ margin: 0, color: 'var(--primary)' }}>Outstanding Balance</h2>
+                                <h2 className="tracker-section__title" style={{ margin: 0, color: 'var(--primary)' }}>Payment Pending</h2>
                                 <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '4px' }}>
-                                    Total for {unpaidSummary.count} unpaid order(s) this session
+                                    Please settle ₹{order.total.toFixed(2)} at the counter before leaving.
                                 </p>
                             </div>
-                            <div style={{ textAlign: 'right' }}>
-                                <span style={{ fontSize: '1.5rem', fontWeight: 800, color: 'var(--primary)' }}>₹{unpaidSummary.total.toFixed(2)}</span>
-                            </div>
                         </div>
-                        <div style={{ marginTop: '12px', padding: '10px', borderRadius: '8px', background: 'rgba(var(--primary-rgb), 0.1)', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                            Please settle this amount at the counter before leaving. Thank you!
-                        </div>
-                        <button 
-                            className="btn btn-primary" 
-                            style={{ marginTop: '16px', width: '100%', fontWeight: 700 }}
-                            onClick={handleSettleAll}
-                            disabled={settling}
-                        >
-                            {settling ? 'Settling…' : `Settle All Dues (₹${unpaidSummary.total.toFixed(2)})`}
-                        </button>
                     </section>
                 )}
 
