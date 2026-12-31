@@ -35,8 +35,13 @@ export default function PaymentSettingsTab() {
     e.preventDefault()
     setSaving(true)
     try {
-      await apiClient.patch(`/settings/restaurant/${restaurantId}`, {
+      const res = await apiClient.patch(`/settings/restaurant/${restaurantId}`, {
         config: { paymentSettings: settings },
+      })
+      setSettings({
+        ...settings,
+        ...res.data.settings?.paymentSettings,
+        stripeSecretKey: '',
       })
       toast.success('Payment options saved')
     } catch {
@@ -124,10 +129,25 @@ export default function PaymentSettingsTab() {
           <input
             id="stripe-sk"
             type="password"
-            value={settings.stripeSecretKey}
+            value={settings.stripeSecretKey ?? ''}
             onChange={(e) => setSettings({ ...settings, stripeSecretKey: e.target.value })}
-            placeholder="sk_test_..."
+            placeholder={
+              settings.stripeSecretKey === null
+                ? 'Will be removed when you save'
+                : settings.hasStripeSecretKey
+                  ? 'Saved. Enter a new key to replace it'
+                  : 'sk_test_...'
+            }
           />
+          {settings.hasStripeSecretKey && settings.stripeSecretKey !== null && (
+            <button
+              type="button"
+              className="btn o"
+              onClick={() => setSettings({ ...settings, stripeSecretKey: null })}
+            >
+              Remove saved key
+            </button>
+          )}
         </>
       )}
 

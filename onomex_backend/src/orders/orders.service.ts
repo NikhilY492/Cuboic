@@ -25,6 +25,13 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { resolveEffectivePermissions } from '../common/tenant';
 
 const PRE_PREP_STATUSES: OrderStatus[] = ['Pending', 'Confirmed'];
+// Paid and Refunded orders are financial records and must never be purged
+const NO_MONEY_TAKEN: Prisma.OrderWhereInput = {
+  OR: [
+    { payment: { is: null } },
+    { payment: { is: { status: { in: ['Pending', 'Failed'] } } } },
+  ],
+};
 const FEE_THRESHOLD = 100;
 const FEE_AMOUNT = 5;
 
@@ -227,6 +234,10 @@ export class OrdersService {
     }
 
     return session;
+  }
+
+  findSessionById(sessionId: string) {
+    return this.prisma.tableSession.findUnique({ where: { id: sessionId } });
   }
 
   async closeSession(sessionId: string) {
@@ -443,7 +454,7 @@ export class OrdersService {
   }
 
   async findOne(id: string) {
-    const direct = await this.prisma.order.findUnique({
+    const order = await this.prisma.order.findUnique({
       where: { id },
       include: {
         orderItems: true,
@@ -453,27 +464,7 @@ export class OrdersService {
         restaurant: true,
       },
     });
-    if (direct) return this.serializeOrder(direct);
-
-    const clean = id.trim().replace(/^#/, '');
-    const found = await this.prisma.order.findFirst({
-      where: {
-        OR: [
-          { id: { endsWith: clean, mode: 'insensitive' } },
-          { id: { endsWith: clean.toLowerCase() } },
-          { id: { endsWith: clean.toUpperCase() } },
-        ],
-      },
-      include: {
-        orderItems: true,
-        table: true,
-        payment: true,
-        customer: true,
-        restaurant: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-    return this.serializeOrder(found);
+    return this.serializeOrder(order);
   }
 
   /**
@@ -1465,13 +1456,21 @@ export class OrdersService {
         where: {
           status: 'Pending',
           createdAt: { lt: cutoff },
+          ...NO_MONEY_TAKEN,
         },
         select: { id: true, outletId: true },
       });
 
       if (staleOrders.length > 0) {
+        let deleted = 0;
         for (const stale of staleOrders) {
           await this.prisma.$transaction(async (tx) => {
+            // It may have been paid or accepted since the list was read
+            const stillStale = await tx.order.findFirst({
+              where: { id: stale.id, status: 'Pending', ...NO_MONEY_TAKEN },
+              select: { id: true },
+            });
+            if (!stillStale) return;
             if (stale.outletId) {
               await this.inventoryConsumptionService.releaseOrderReservation(
                 stale.id,
@@ -1481,10 +1480,11 @@ export class OrdersService {
             await tx.payment.deleteMany({ where: { orderId: stale.id } });
             await tx.platformFee.deleteMany({ where: { orderId: stale.id } });
             await tx.order.delete({ where: { id: stale.id } });
+            deleted++;
           });
         }
         this.logger.log(
-          `Cleanup complete: Deleted ${staleOrders.length} stale pending order(s).`,
+          `Cleanup complete: Deleted ${deleted} stale pending order(s).`,
         );
       }
 

@@ -6,18 +6,26 @@ import {
   ConnectedSocket,
   OnGatewayConnection,
 } from '@nestjs/websockets';
+import { Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Server, Socket } from 'socket.io';
-import { SocketRooms, UserRole } from '@onomex/shared';
+import { SocketEvents, SocketRooms, UserRole } from '@onomex/shared';
+import { PrismaService } from '../prisma/prisma.service';
+import { toGuestOrder } from '../common/guest-order';
 
 @WebSocketGateway({ cors: { origin: '*' } })
 export class EventsGateway implements OnGatewayConnection {
+  private readonly logger = new Logger(EventsGateway.name);
+
   @WebSocketServer()
   server: Server;
 
-  constructor(private readonly jwtService: JwtService) {}
+  constructor(
+    private readonly jwtService: JwtService,
+    private readonly prisma: PrismaService,
+  ) {}
 
-  handleConnection(client: Socket) {
+  async handleConnection(client: Socket) {
     const rawAuth =
       (client.handshake.auth?.token as string | undefined) ||
       (client.handshake.headers?.authorization as string | undefined);
@@ -38,61 +46,73 @@ export class EventsGateway implements OnGatewayConnection {
         client.join(SocketRooms.outlet(payload.outletId));
       }
     } catch {
-      // Unauthenticated / expired token falls back to scoped guest join
+      // Unauthenticated / expired tokens are guests and may only follow an order
+      return;
+    }
+
+    // `client.data.user` is already set, so a `join` sent meanwhile still works
+    try {
+      const account = await this.prisma.user.findUnique({
+        where: { id: client.data.user.sub },
+        select: { is_active: true },
+      });
+      if (!account?.is_active) client.disconnect(true);
+    } catch (error) {
+      this.logger.error('Could not verify socket user status', error);
     }
   }
 
   @SubscribeMessage('join')
-  handleJoin(
+  async handleJoin(
     @ConnectedSocket() client: Socket,
-    @MessageBody() payload: { restaurantId?: string; outletId?: string },
+    @MessageBody()
+    payload: { restaurantId?: string; outletId?: string; orderId?: string },
   ) {
     const user = client.data.user;
-    const requestedRestaurantId = payload?.restaurantId;
-    const requestedOutletId = payload?.outletId;
+    if (!user) return this.joinAsGuest(client, payload?.orderId);
 
-    if (user && user.role !== UserRole.Admin) {
-      if (
-        requestedRestaurantId &&
-        user.restaurantId &&
-        requestedRestaurantId !== user.restaurantId
-      ) {
+    const restaurantId = payload?.restaurantId ?? user.restaurantId;
+    const outletId = payload?.outletId ?? user.outletId;
+
+    if (user.role !== UserRole.Admin) {
+      if (restaurantId && restaurantId !== user.restaurantId) {
         return { error: 'Forbidden restaurant room' };
       }
-      if (
-        requestedOutletId &&
-        user.outletId &&
-        requestedOutletId !== user.outletId
-      ) {
+      if (outletId && !(await this.canJoinOutlet(user, outletId))) {
         return { error: 'Forbidden outlet room' };
       }
     }
 
-    // Prevent unauthenticated clients from accumulating multiple tenant rooms
-    if (!user) {
-      for (const room of client.rooms) {
-        if (room.startsWith('restaurant:') || room.startsWith('outlet:')) {
-          client.leave(room);
-        }
-      }
-    }
-
-    const targetRestaurantId = requestedRestaurantId ?? user?.restaurantId;
-    const targetOutletId = requestedOutletId ?? user?.outletId;
-
-    if (targetRestaurantId) {
-      client.join(SocketRooms.restaurant(targetRestaurantId));
-    }
-    if (targetOutletId) {
-      client.join(SocketRooms.outlet(targetOutletId));
-    }
+    if (restaurantId) client.join(SocketRooms.restaurant(restaurantId));
+    if (outletId) client.join(SocketRooms.outlet(outletId));
 
     return {
       joined: {
-        restaurantId: targetRestaurantId ?? null,
-        outletId: targetOutletId ?? null,
+        restaurantId: restaurantId ?? null,
+        outletId: outletId ?? null,
       },
     };
+  }
+
+  /** Guests follow a single order, identified by its full unguessable id. */
+  private joinAsGuest(client: Socket, orderId?: string) {
+    if (typeof orderId !== 'string' || !orderId) {
+      return { error: 'Authentication required' };
+    }
+    for (const room of [...client.rooms]) {
+      if (room.startsWith(SocketRooms.order(''))) client.leave(room);
+    }
+    client.join(SocketRooms.order(orderId));
+    return { joined: { orderId } };
+  }
+
+  private async canJoinOutlet(user: any, outletId: string): Promise<boolean> {
+    if (user.outletId) return user.outletId === outletId;
+    const outlet = await this.prisma.outlet.findUnique({
+      where: { id: outletId },
+      select: { restaurantId: true },
+    });
+    return Boolean(outlet) && outlet!.restaurantId === user.restaurantId;
   }
 
   emitToRestaurant(
@@ -108,6 +128,11 @@ export class EventsGateway implements OnGatewayConnection {
       this.server
         .to(SocketRooms.outlet(outletId))
         .emit(`${event}:${outletId}`, data);
+    }
+    if (event === SocketEvents.OrderUpdated && data?.id) {
+      this.server
+        .to(SocketRooms.order(data.id))
+        .emit(`${event}:${restaurantId}`, toGuestOrder(data));
     }
   }
 }

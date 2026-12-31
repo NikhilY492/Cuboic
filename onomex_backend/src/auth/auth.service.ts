@@ -39,6 +39,10 @@ export class AuthService {
       return null;
     }
 
+    if (!user.is_active) {
+      throw new UnauthorizedException('Account deactivated');
+    }
+
     await this.usersService.update(user.id, {
       failedLoginAttempts: 0,
       lockUntil: null,

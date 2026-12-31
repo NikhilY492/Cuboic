@@ -95,6 +95,7 @@ describe('AuthController (e2e)', () => {
         role: 'Manager',
         restaurantId: 'rest-1',
         outletId: null,
+        is_active: true,
         failedLoginAttempts: 2,
         lockUntil: null,
       });

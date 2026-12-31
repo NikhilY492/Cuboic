@@ -86,15 +86,20 @@ export class PrintersController {
   }
 
   @Post('reprint/:orderId')
-  reprintKot(@Param('orderId') orderId: string) {
+  async reprintKot(@Req() req: any, @Param('orderId') orderId: string) {
+    const order = await this.printersService.findOrder(orderId);
+    assertTenantAccess(req.user, order.restaurantId);
     return this.printersService.reprintKot(orderId);
   }
 
   @Patch('order/:orderId/mark-printed')
-  markOrderPrinted(
+  async markOrderPrinted(
+    @Req() req: any,
     @Param('orderId') orderId: string,
     @Body('printType') printType: 'KOT' | 'RECEIPT',
   ) {
+    const order = await this.printersService.findOrder(orderId);
+    assertTenantAccess(req.user, order.restaurantId);
     return this.printersService.markOrderPrinted(orderId, printType);
   }
 }

@@ -2,6 +2,26 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 
+/** The Stripe secret is write-only: clients only learn whether one is saved. */
+function redactSettings(settings: any) {
+  if (!settings?.paymentSettings) return settings;
+  const { stripeSecretKey, ...rest } = settings.paymentSettings;
+  return {
+    ...settings,
+    paymentSettings: { ...rest, hasStripeSecretKey: Boolean(stripeSecretKey) },
+  };
+}
+
+/** Blank or missing secret keeps the stored one; an explicit null removes it. */
+function mergePaymentSettings(stored: any, incoming: Record<string, any>) {
+  const { stripeSecretKey, hasStripeSecretKey: _flag, ...rest } = incoming;
+  const secret =
+    stripeSecretKey === null
+      ? undefined
+      : stripeSecretKey || stored?.stripeSecretKey;
+  return secret ? { ...rest, stripeSecretKey: secret } : rest;
+}
+
 @Injectable()
 export class SettingsService {
   constructor(private prisma: PrismaService) {}
@@ -23,10 +43,10 @@ export class SettingsService {
       const newSettings = await this.prisma.restaurantSettings.create({
         data: { restaurantId },
       });
-      return { ...restaurant, settings: newSettings };
+      return { ...restaurant, settings: redactSettings(newSettings) };
     }
 
-    return restaurant;
+    return { ...restaurant, settings: redactSettings(restaurant.settings) };
   }
 
   async updateRestaurantSettings(restaurantId: string, dto: UpdateSettingsDto) {
@@ -48,21 +68,30 @@ export class SettingsService {
     }
 
     if (config) {
+      let paymentSettings: Record<string, any> | undefined;
+      if (config.paymentSettings) {
+        const stored = await this.prisma.restaurantSettings.findUnique({
+          where: { restaurantId },
+          select: { paymentSettings: true },
+        });
+        paymentSettings = mergePaymentSettings(
+          stored?.paymentSettings,
+          config.paymentSettings,
+        );
+      }
       await this.prisma.restaurantSettings.upsert({
         where: { restaurantId },
         create: {
           restaurantId,
           orderSettings: config.orderSettings || {},
-          paymentSettings: config.paymentSettings || {},
+          paymentSettings: paymentSettings || {},
           notificationSettings: config.notificationSettings || {},
           themeSettings: config.themeSettings || {},
           integrations: config.integrations || {},
         },
         update: {
           ...(config.orderSettings && { orderSettings: config.orderSettings }),
-          ...(config.paymentSettings && {
-            paymentSettings: config.paymentSettings,
-          }),
+          ...(paymentSettings && { paymentSettings }),
           ...(config.notificationSettings && {
             notificationSettings: config.notificationSettings,
           }),

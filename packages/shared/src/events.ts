@@ -17,5 +17,6 @@ export type SocketEventName = (typeof SocketEvents)[keyof typeof SocketEvents];
 export const SocketRooms = {
   restaurant: (restaurantId: string): string => `restaurant:${restaurantId}`,
   outlet: (outletId: string): string => `outlet:${outletId}`,
+  order: (orderId: string): string => `order:${orderId}`,
   robot: (robotId: string): string => `robot:${robotId}`,
 } as const;

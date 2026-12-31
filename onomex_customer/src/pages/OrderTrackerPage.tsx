@@ -76,7 +76,7 @@ export function OrderTrackerPage() {
     }, [orderId, order?.status, order?.restaurantId, fetchOrder]);
 
     // Real-time updates via WebSocket — still active for instant pushes
-    const socketRef = useSocket(order?.restaurantId?.toString() ?? null, order?.outletId ?? null);
+    const socketRef = useSocket(order?.id ?? null);
     useEffect(() => {
         const socket = socketRef.current;
         if (!socket || !orderId || !order?.restaurantId) return;

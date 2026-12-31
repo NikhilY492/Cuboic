@@ -1,5 +1,6 @@
 import {
   Controller,
+  ForbiddenException,
   Get,
   Post,
   Patch,
@@ -10,7 +11,7 @@ import {
   Req,
   NotFoundException,
 } from '@nestjs/common';
-import { Permission } from '@onomex/shared';
+import { Permission, UserRole } from '@onomex/shared';
 import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -20,6 +21,17 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { RequirePermissions } from '../auth/decorators/permissions.decorator';
 import { assertTenantAccess, resolveTenantRestaurantId } from '../common/tenant';
 
+/** Admin accounts are managed by Admins only; Owner accounts by Owners or Admins. */
+function assertCanManageRole(actor: any, role?: string | null) {
+  if (actor.role === UserRole.Admin) return;
+  if (
+    role === UserRole.Admin ||
+    (role === UserRole.Owner && actor.role !== UserRole.Owner)
+  ) {
+    throw new ForbiddenException(`You cannot manage ${role} accounts`);
+  }
+}
+
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('Owner', 'Admin', 'Staff')
 @Controller('users')
@@ -28,8 +40,13 @@ export class UsersController {
 
   @Post()
   @RequirePermissions(Permission.ManageStaff)
-  create(@Req() req: any, @Body() dto: CreateUserDto) {
+  async create(@Req() req: any, @Body() dto: CreateUserDto) {
     const restaurantId = resolveTenantRestaurantId(req.user, dto.restaurantId);
+    assertCanManageRole(req.user, dto.role);
+    await this.usersService.assertOutletInRestaurant(
+      dto.outletId,
+      restaurantId,
+    );
     return this.usersService.create({ ...dto, restaurantId });
   }
 
@@ -88,7 +105,22 @@ export class UsersController {
   ) {
     const existing = await this.usersService.findById(id);
     if (!existing) throw new NotFoundException('User not found');
-    assertTenantAccess(req.user, existing.restaurantId ?? existing.outlet?.restaurantId);
+    const currentRestaurantId =
+      existing.restaurantId ?? existing.outlet?.restaurantId;
+    assertTenantAccess(req.user, currentRestaurantId);
+    assertCanManageRole(req.user, existing.role);
+    assertCanManageRole(req.user, dto.role);
+    if (
+      dto.restaurantId !== undefined &&
+      req.user.role !== UserRole.Admin &&
+      dto.restaurantId !== req.user.restaurantId
+    ) {
+      throw new ForbiddenException('Cannot move staff to another restaurant');
+    }
+    await this.usersService.assertOutletInRestaurant(
+      dto.outletId,
+      dto.restaurantId ?? currentRestaurantId,
+    );
     return this.usersService.update(id, dto);
   }
 
@@ -98,6 +130,7 @@ export class UsersController {
     const existing = await this.usersService.findById(id);
     if (!existing) throw new NotFoundException('User not found');
     assertTenantAccess(req.user, existing.restaurantId ?? existing.outlet?.restaurantId);
+    assertCanManageRole(req.user, existing.role);
     return this.usersService.remove(id);
   }
 }

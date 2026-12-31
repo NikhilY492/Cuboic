@@ -25,6 +25,7 @@ import {
   resolveEffectiveOutletId,
   resolveTenantRestaurantId,
 } from '../common/tenant';
+import { toGuestOrder } from '../common/guest-order';
 
 @Controller('orders')
 export class OrdersController {
@@ -91,7 +92,10 @@ export class OrdersController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('Staff', 'Owner', 'Admin')
   @Patch('session/:id/close')
-  closeSession(@Param('id') id: string) {
+  async closeSession(@Req() req: any, @Param('id') id: string) {
+    const session = await this.ordersService.findSessionById(id);
+    if (!session) throw new NotFoundException('Session not found');
+    assertTenantAccess(req.user, session.restaurantId);
     return this.ordersService.closeSession(id);
   }
 
@@ -99,11 +103,20 @@ export class OrdersController {
   @Get(':id')
   async findOne(@Req() req: any, @Param('id') id: string) {
     const order = await this.ordersService.findOne(id);
-    if (!order) throw new NotFoundException('Order not found');
-    if (req.user) {
+    if (order) {
+      if (!req.user) return toGuestOrder(order);
       assertTenantAccess(req.user, order.restaurantId);
+      return order;
     }
-    return order;
+    // Staff may also look up their own orders by short bill number
+    if (req.user?.restaurantId) {
+      const match = await this.ordersService.findByBillNumber(
+        id,
+        req.user.restaurantId,
+      );
+      if (match.found) return match.order;
+    }
+    throw new NotFoundException('Order not found');
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -123,11 +136,14 @@ export class OrdersController {
   @Roles('Staff', 'Owner', 'Manager', 'Captain', 'Admin')
   @RequirePermissions(Permission.ModifyOrders)
   @Post('merge')
-  mergeOrders(
+  async mergeOrders(
     @Body()
     body: { targetOrderId: string; sourceOrderIds: string[]; version?: number },
     @Req() req: any,
   ) {
+    const target = await this.ordersService.findOne(body.targetOrderId);
+    if (!target) throw new NotFoundException('Order not found');
+    assertTenantAccess(req.user, target.restaurantId);
     return this.ordersService.mergeOrders(
       body.targetOrderId,
       body.sourceOrderIds,
@@ -176,7 +192,12 @@ export class OrdersController {
     if (req.user) {
       assertTenantAccess(req.user, existing.restaurantId);
     }
-    return this.ordersService.cancelOrder(id, req.user?.sub, version);
+    const cancelled = await this.ordersService.cancelOrder(
+      id,
+      req.user?.sub,
+      version,
+    );
+    return req.user ? cancelled : toGuestOrder(cancelled);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

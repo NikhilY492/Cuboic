@@ -28,6 +28,7 @@ describe('AuthService', () => {
     outletId: null,
     is_active: true,
     customRoleId: null,
+    customRole: null,
     failedLoginAttempts: 0,
     lockUntil: null,
     createdAt: new Date(),
@@ -82,6 +83,19 @@ describe('AuthService', () => {
 
       const result = await service.validateUser('john.doe', 'wrong-pass');
       expect(result).toBeNull();
+    });
+
+    it('rejects a deactivated user even with the correct password', async () => {
+      const hash = await bcrypt.hash('secret123', 10);
+      usersService.findByUserId.mockResolvedValue({
+        ...mockUser,
+        password_hash: hash,
+        is_active: false,
+      } as any);
+
+      await expect(
+        service.validateUser('john.doe', 'secret123'),
+      ).rejects.toThrow(UnauthorizedException);
     });
   });
 

@@ -8,6 +8,8 @@ import { JwtService } from '@nestjs/jwt';
 describe('OrdersController (e2e)', () => {
   let app: INestApplication;
   let prisma: {
+    $transaction: jest.Mock;
+    user: { findUnique: jest.Mock };
     order: { findMany: jest.Mock; findUnique: jest.Mock; update: jest.Mock };
     restaurant: { findUnique: jest.Mock };
     tableSession: { findFirst: jest.Mock };
@@ -17,6 +19,10 @@ describe('OrdersController (e2e)', () => {
 
   beforeAll(async () => {
     prisma = {
+      $transaction: jest.fn((cb) => cb(prisma)),
+      user: {
+        findUnique: jest.fn().mockResolvedValue({ is_active: true }),
+      },
       order: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
       restaurant: { findUnique: jest.fn() },
       tableSession: { findFirst: jest.fn() },

@@ -192,8 +192,8 @@
     "hash": "10d071db0fca8206daab40bb83e3ec04"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\admin\\admin.service.ts": {
-    "mtime": 1782178624923.4963,
-    "hash": "3dc78c0c113f45e57ab2249a6782a6c1"
+    "mtime": 1798675202636.7651,
+    "hash": "1d38cb50d28a148d3edc025d9167542b"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\analytics\\analytics.controller.spec.ts": {
     "mtime": 1797507939176.7952,
@@ -244,24 +244,28 @@
     "hash": "11b0e5362faf6394528b9712f4eff840"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\auth\\auth.controller.ts": {
-    "mtime": 1797507306533.3271,
-    "hash": "e9404e6550263a54b28f1a082e478ced"
+    "mtime": 1798675202628.8816,
+    "hash": "18b59b2be9f13a8cf2159ca94f333455"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\auth\\auth.module.ts": {
     "mtime": 1782178625329.1094,
     "hash": "9c0cc224ba9d5eafd29d30804e30cc2d"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\auth\\auth.service.spec.ts": {
-    "mtime": 1797507973573.4734,
-    "hash": "4acfd6af4f1497bc1d96ae259d15cdd9"
+    "mtime": 1798675273359.0881,
+    "hash": "5ae1d6cd3dd1063deefc4df31e308e42"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\auth\\auth.service.ts": {
-    "mtime": 1797507306243.8337,
-    "hash": "91c7f11fed8394324231f66cc05b3b18"
+    "mtime": 1798675202629.8652,
+    "hash": "e3c242cd82e04ad7f2ee572c9a1d4c51"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\auth\\decorators\\current-user.decorator.ts": {
     "mtime": 1782178625411.033,
     "hash": "58c66d82a02fbccdc0a351180dcfdee7"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\auth\\decorators\\permissions.decorator.ts": {
+    "mtime": 1797507305376.3965,
+    "hash": "d01bcbaeeee4bf9702b57db3ad8f69fb"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\auth\\decorators\\roles.decorator.ts": {
     "mtime": 1782178625417.0122,
@@ -288,8 +292,8 @@
     "hash": "b331add338220c503825bde9dbedbe0b"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\auth\\strategies\\jwt.strategy.ts": {
-    "mtime": 1797507305939.6711,
-    "hash": "54c4323a7f7010f7a88a2cb907af07b5"
+    "mtime": 1798675202629.8652,
+    "hash": "c55fcfc8e8c2934c6445f522adf286ba"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\auth\\strategies\\local.strategy.ts": {
     "mtime": 1782178625502.4275,
@@ -315,6 +319,10 @@
     "mtime": 1782178625606.353,
     "hash": "5f2948b08b6beb5b5dfefaa6a88ecec6"
   },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\common\\tenant.ts": {
+    "mtime": 1797507305096.0735,
+    "hash": "c85847c5e1c96a9debea9e6e578f2e9c"
+  },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\customers\\customers.controller.ts": {
     "mtime": 1797507513378.4983,
     "hash": "1c68966044fe186f3b06836c96bdf5d1"
@@ -335,6 +343,10 @@
     "mtime": 1798285156969.1965,
     "hash": "3da4a02b6d9811257cfb5689970017b3"
   },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\deliveries\\deliveries.service.spec.ts": {
+    "mtime": 1797507940178.6814,
+    "hash": "c3c3f6fefa5d6ac10fe51a684e5bbd51"
+  },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\deliveries\\deliveries.service.ts": {
     "mtime": 1798285157234.4895,
     "hash": "3ce05b6a54da8f42f48f6d41976327f3"
@@ -344,8 +356,8 @@
     "hash": "dffcc197af9c4dfec3e7e1550b315ef7"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\events\\events.gateway.ts": {
-    "mtime": 1797507306824.4812,
-    "hash": "82d4fcb6cb612c3614cf71402bfb8995"
+    "mtime": 1798675202698.0444,
+    "hash": "4426265eac4c2188fea4531742ed716c"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\events\\events.module.ts": {
     "mtime": 1797507307159.7107,
@@ -424,20 +436,20 @@
     "hash": "b3dbc07ac3dc51ecfd0b8e6f17f70359"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\orders\\orders.controller.ts": {
-    "mtime": 1797507485288.3857,
-    "hash": "0a3542f5a0ea5b56e27129e833ecc1f4"
+    "mtime": 1798675202632.2263,
+    "hash": "7b0877b42fb42a1398663d171ff7987e"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\orders\\orders.module.ts": {
     "mtime": 1782178626162.8652,
     "hash": "3a5604d4894fcd01be60834c720b1696"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\orders\\orders.service.spec.ts": {
-    "mtime": 1797507939830.5642,
+    "mtime": 1798675206327.201,
     "hash": "1f8f0eb20389776058db044e1a1507d4"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\orders\\orders.service.ts": {
-    "mtime": 1798285157476.8926,
-    "hash": "aafafe2d6726736f9b33fdeae64ffccb"
+    "mtime": 1798675202633.3323,
+    "hash": "2103bd981445917a33ecd32dec84bff6"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\outlets\\dto\\create-outlet.dto.ts": {
     "mtime": 1797507375396.1648,
@@ -492,16 +504,16 @@
     "hash": "46261340401cc2bbc65b829794441a8f"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\printers\\printers.controller.ts": {
-    "mtime": 1797507515372.0881,
-    "hash": "f647c5cb30775c62f5927b5c75c38d65"
+    "mtime": 1798675202635.3618,
+    "hash": "bcf6b88d0df147578d80cb6baea68b08"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\printers\\printers.module.ts": {
     "mtime": 1780766546557.782,
     "hash": "a1408b3c5f120197fd249f400a024c4f"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\printers\\printers.service.ts": {
-    "mtime": 1797507515025.8464,
-    "hash": "c5f9689568b06ec2d2173b5f33053ba4"
+    "mtime": 1798675202635.3618,
+    "hash": "778eb153761af0276274f0c4fc23e7fb"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\prisma\\prisma.module.ts": {
     "mtime": 1782178626587.711,
@@ -547,8 +559,12 @@
     "mtime": 1782178626793.3374,
     "hash": "98be454c8dd2b6fc81238257d18e9d33"
   },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\robot-runtime\\robot-runtime.gateway.spec.ts": {
+    "mtime": 1798286888966.2764,
+    "hash": "25387a6cf659cab109e9983fd38ca959"
+  },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\robot-runtime\\robot-runtime.gateway.ts": {
-    "mtime": 1798285746510.166,
+    "mtime": 1798287836812.3354,
     "hash": "984cc2665c680c83e56853d0d1e1b884"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\robot-runtime\\robot-runtime.module.ts": {
@@ -568,8 +584,8 @@
     "hash": "f64c4bc8f98e365b459a20a851c43308"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\robots\\robots.controller.ts": {
-    "mtime": 1797507571038.3882,
-    "hash": "71a9e0fd211c6b3905d63918a37b1cca"
+    "mtime": 1798675202635.3618,
+    "hash": "b035203c6165cfbfb4b41a7b6d134ec7"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\robots\\robots.module.ts": {
     "mtime": 1782178626931.4844,
@@ -596,8 +612,8 @@
     "hash": "9808e6f3c65c13dd74a401f2d9ffc099"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\settings\\settings.service.ts": {
-    "mtime": 1797507571982.1858,
-    "hash": "5e8258b2e20d5fbde86638e21f322e5e"
+    "mtime": 1798675202636.7651,
+    "hash": "612c917fead77dc58e9893b53a18d658"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\tables\\tables.controller.ts": {
     "mtime": 1797507376635.3115,
@@ -640,24 +656,24 @@
     "hash": "8cce72f34783bb304c42f3ffaf49d0da"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\users\\users.controller.ts": {
-    "mtime": 1797507324716.7205,
-    "hash": "b4ecd5c90cca7cfdcdd918729db2c512"
+    "mtime": 1798675202631.2144,
+    "hash": "b1305f1b2d0dc9f944dd84c946ce4bc0"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\users\\users.module.ts": {
     "mtime": 1782178627158.4578,
     "hash": "f3eb2901994d3dcf77b5bb6766f937aa"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\src\\users\\users.service.ts": {
-    "mtime": 1797507324430.2854,
-    "hash": "bb06c3bd7eff0dd467e2d30af2aee496"
+    "mtime": 1798675202631.2144,
+    "hash": "2faaed246d9eef9d83760201a04f328a"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\test\\auth.e2e-spec.ts": {
-    "mtime": 1782178627223.6704,
-    "hash": "efdf2acbed001e9630898292b0b8b641"
+    "mtime": 1798675367459.7744,
+    "hash": "b9d645cd38517d658b2a3776cb8471d0"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\test\\orders.e2e-spec.ts": {
-    "mtime": 1782178627246.6482,
-    "hash": "62d6b6e7f0994982e5f6aa823301fb79"
+    "mtime": 1798675367458.7788,
+    "hash": "6d71a86bf8d388be78de19c4e4c1bea6"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_customer\\eslint.config.js": {
     "mtime": 1772462557940.1472,
@@ -752,8 +768,8 @@
     "hash": "7e605f4918b22a64395774ee4e8f38fc"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_customer\\src\\hooks\\useSocket.ts": {
-    "mtime": 1797507685228.4697,
-    "hash": "23afcff6fda076857da4f78457739d09"
+    "mtime": 1798675273361.0906,
+    "hash": "933a25a827a36f007129d37da888ec0c"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_customer\\src\\main.tsx": {
     "mtime": 1772462557961.5125,
@@ -768,8 +784,8 @@
     "hash": "ff1fe74019adcb24a65d6de53e52fdc9"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_customer\\src\\pages\\OrderTrackerPage.tsx": {
-    "mtime": 1797507699280.3093,
-    "hash": "d8f0c1d9c8abe0af77cd7e47ecfe8012"
+    "mtime": 1798675273363.0876,
+    "hash": "2138b1f67be6a999bf547aa8a151d173"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_customer\\src\\test-setup.ts": {
     "mtime": 1782173241201.3088,
@@ -927,6 +943,10 @@
     "mtime": 1797507785489.0454,
     "hash": "21fb2dec6c244e5d94472eaa8a98c799"
   },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\src\\pages\\DeliveriesPage.tsx": {
+    "mtime": 1798285674814.8506,
+    "hash": "1f47267d7f76a70c1a928864590c2954"
+  },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\src\\pages\\IntegrationsPage.tsx": {
     "mtime": 1797438752104.8816,
     "hash": "0351e472e8a1daedae4ea1b3ae777153"
@@ -976,8 +996,8 @@
     "hash": "5def3331c423e43a7bf031da5635e856"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\src\\pages\\settings\\PaymentSettingsTab.tsx": {
-    "mtime": 1797502926613.0486,
-    "hash": "9e6af4f6c7cffa4a555227263a700a6e"
+    "mtime": 1798675367459.7744,
+    "hash": "cf0a3cce5ff7884dceb3d8c20a88996b"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_desktop\\src\\pages\\settings\\PrinterSettingsTab.tsx": {
     "mtime": 1797503108808.9917,
@@ -1459,6 +1479,26 @@
     "mtime": 1776387875240.9502,
     "hash": "5b641ab5f85eff4b0b9acec3417ca9b5"
   },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\packages\\shared\\src\\contracts.ts": {
+    "mtime": 1798285639737.6328,
+    "hash": "8f6f26ebef3510ce588125302eca7eaa"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\packages\\shared\\src\\enums.ts": {
+    "mtime": 1797507163498.0083,
+    "hash": "01cfc03308b08871326af5b2331649b3"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\packages\\shared\\src\\events.ts": {
+    "mtime": 1798675202634.3618,
+    "hash": "fabd78fb254a2192dbddfebc1c43f8e1"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\packages\\shared\\src\\index.ts": {
+    "mtime": 1797507164797.0308,
+    "hash": "2705c9b2d17758096ef41b71f06115ae"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\packages\\shared\\src\\phone.ts": {
+    "mtime": 1797507164385.509,
+    "hash": "a31c6611aaf7fd3d55b5d41ca44ec65e"
+  },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\read_docx.py": {
     "mtime": 1772541417338.0427,
     "hash": "a4cc20d445bb365da803d5092be63adb"
@@ -1470,6 +1510,18 @@
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\rename_keys.js": {
     "mtime": 1782793276268.606,
     "hash": "b34f6d01330c799f3c6a067f10f2ba06"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\robot-fleet-server-main\\robot-fleet-server\\client.js": {
+    "mtime": 1798285677733.3503,
+    "hash": "da9bd97be44b7601a6964348b67ca8da"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\robot-fleet-server-main\\robot-fleet-server\\robot.py": {
+    "mtime": 1798285678337.7837,
+    "hash": "36864d808939bfa31747f80068a0c2ac"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\robot-fleet-server-main\\robot-fleet-server\\server.js": {
+    "mtime": 1798236692243.0427,
+    "hash": "fc5d2105fbc79b0226ede03e29889fc3"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\robot_scripts\\robot-webrtc-client.py": {
     "mtime": 1779538505029.8655,
@@ -1483,13 +1535,53 @@
     "mtime": 1782795022731.222,
     "hash": "275d255a34becd485987819b8d743a17"
   },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.agents\\skills\\domain-modeling\\ADR-FORMAT.md": {
+    "mtime": 1797503214524.6726,
+    "hash": "d57137acb25f61d3a71a52822b4d6732"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.agents\\skills\\domain-modeling\\GLOSSARY-FORMAT.md": {
+    "mtime": 1797503214525.667,
+    "hash": "9000d68bd56b0ad76c9383e04f1ec1db"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.agents\\skills\\domain-modeling\\SKILL.md": {
+    "mtime": 1797503214525.667,
+    "hash": "3ab1fb67638a13b2c32de54061559be2"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.agents\\skills\\domain-modeling\\agents\\openai.yaml": {
+    "mtime": 1797503214527.6904,
+    "hash": "2854fbe73ae3d34431029391c8319949"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.agents\\skills\\frontend-design\\LICENSE.txt": {
+    "mtime": 1797502630054.7642,
+    "hash": "29256199be2a609aac596980ffc11996"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.agents\\skills\\frontend-design\\SKILL.md": {
+    "mtime": 1797502630055.814,
+    "hash": "9dab6b03d40b3a94a97a70bc65cf00f5"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.agents\\skills\\grill-with-docs\\SKILL.md": {
+    "mtime": 1797503090295.2957,
+    "hash": "f94d82a5e834b464bf53e9964b3329a1"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.agents\\skills\\grill-with-docs\\agents\\openai.yaml": {
+    "mtime": 1797503090298.295,
+    "hash": "acbb0eef7bd6e9a592e9bba0cdf7f43d"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.agents\\skills\\grilling\\SKILL.md": {
+    "mtime": 1797503214616.9429,
+    "hash": "c2436c9cfa8c5a127333aff107774766"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.agents\\skills\\grilling\\agents\\openai.yaml": {
+    "mtime": 1797503214617.9575,
+    "hash": "5b52240bd2bcffc0cf2225da8343796c"
+  },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.github\\workflows\\deploy.yml": {
     "mtime": 1797501030620.3203,
     "hash": "dba038d5840433d2a4a88a76c32677db"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\.graphify\\GRAPH_REPORT.md": {
-    "mtime": 1798285741254.001,
-    "hash": "d7acfc35102ea833b638f4eb88543f3a"
+    "mtime": 1798285775388.229,
+    "hash": "9961e727a3dadfaf088a92353c2d972f"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\AGENTS.md": {
     "mtime": 1777571298655.6458,
@@ -1499,6 +1591,10 @@
     "mtime": 1777571035707.989,
     "hash": "7d2cbaa83d596a8881fdaf39060e5692"
   },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\GLOSSARY.md": {
+    "mtime": 1797506939982.7812,
+    "hash": "ac7f155bcf0e917a457aa12bf6ab7c75"
+  },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\Graphy.md": {
     "mtime": 1782793276256.5635,
     "hash": "0caa27584c1b4db0622d01f2dbc3a431"
@@ -1506,6 +1602,22 @@
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\README.md": {
     "mtime": 1788937913120.697,
     "hash": "f57f82dfaf25b2ac741016db472e9ece"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\docs\\adr\\0001-two-tier-restaurant-outlet-tenancy.md": {
+    "mtime": 1797506688527.911,
+    "hash": "09a8c9fb30bbc9aac3dd13d57e6151f9"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\docs\\adr\\0002-server-authoritative-sessions-and-payments.md": {
+    "mtime": 1797506688784.303,
+    "hash": "dd02876d9319b486a7581505293d68df"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\docs\\adr\\0003-canonical-ingredient-catalog-and-outlet-overrides.md": {
+    "mtime": 1797506894204.2397,
+    "hash": "ad65bf20f28641649c7c140295fc7440"
+  },
+  "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\docs\\adr\\0004-two-stage-inventory-and-order-immutability.md": {
+    "mtime": 1797506940260.7285,
+    "hash": "fe20f79408f373df1e7396dd73c36038"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\graphify-out\\GRAPH_REPORT.md": {
     "mtime": 1782793276254.3125,
@@ -1524,8 +1636,8 @@
     "hash": "1b00a63b7ac104cc08e2d57e991cb5f0"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\docker-compose.yml": {
-    "mtime": 1784138626166.3574,
-    "hash": "a71c49e7d3d92a3dec850a0fe59c5e9b"
+    "mtime": 1798290375273.2637,
+    "hash": "d4d11d56a4db9704ca0cc0fbf2968cb3"
   },
   "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic\\onomex_backend\\load-test-config.yml": {
     "mtime": 1777493470370.6316,

@@ -40,6 +40,15 @@ export class PrintersService {
     return printer;
   }
 
+  async findOrder(orderId: string) {
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      select: { id: true, restaurantId: true },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    return order;
+  }
+
   async update(id: string, updatePrinterDto: UpdatePrinterDto) {
     return this.prisma.printer.update({
       where: { id },

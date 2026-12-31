@@ -12,6 +12,7 @@ import { UsersService } from '../users/users.service';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 import { resolveEffectivePermissions } from '../common/tenant';
 
 @Controller('auth')
@@ -64,10 +65,7 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Patch('profile')
-  updateProfile(
-    @Request() req: any,
-    @Body() body: { email?: string; phone?: string; image_url?: string },
-  ) {
+  updateProfile(@Request() req: any, @Body() body: UpdateProfileDto) {
     return this.usersService.updateProfile(req.user.sub, body);
   }
 }

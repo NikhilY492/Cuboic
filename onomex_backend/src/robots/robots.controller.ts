@@ -26,21 +26,22 @@ export class RobotsController {
   constructor(private readonly robotsService: RobotsService) {}
 
   @Get()
-  findAll(
+  async findAll(
     @Req() req: any,
     @Query('restaurantId') restaurantId?: string,
     @Query('outletId') outletId?: string,
   ) {
     const resolved = resolveTenantRestaurantId(req.user, restaurantId);
     const resolvedOutlet = resolveEffectiveOutletId(req.user, outletId);
-    return this.robotsService.findAll(resolved, resolvedOutlet);
+    const robots = await this.robotsService.findAll(resolved, resolvedOutlet);
+    return robots.map((robot) => this.robotsService.sanitize(robot));
   }
 
   @Get(':id')
   async findOne(@Req() req: any, @Param('id') id: string) {
     const robot = await this.robotsService.findOne(id);
     assertTenantAccess(req.user, robot.restaurantId);
-    return robot;
+    return this.robotsService.sanitize(robot);
   }
 
   @Patch(':id/complete-return')
@@ -48,6 +49,8 @@ export class RobotsController {
   async completeReturn(@Req() req: any, @Param('id') id: string) {
     const robot = await this.robotsService.findOne(id);
     assertTenantAccess(req.user, robot.restaurantId);
-    return this.robotsService.completeReturn(id);
+    return this.robotsService.sanitize(
+      await this.robotsService.completeReturn(id),
+    );
   }
 }

@@ -1,4 +1,5 @@
 import {
+  ForbiddenException,
   Injectable,
   ConflictException,
   NotFoundException,
@@ -96,6 +97,28 @@ export class UsersService {
     });
   }
 
+  async isActive(id: string): Promise<boolean> {
+    const user = await this.prisma.user.findUnique({
+      where: { id },
+      select: { is_active: true },
+    });
+    return user?.is_active === true;
+  }
+
+  async assertOutletInRestaurant(
+    outletId: string | null | undefined,
+    restaurantId: string | null | undefined,
+  ) {
+    if (!outletId) return;
+    const outlet = await this.prisma.outlet.findUnique({
+      where: { id: outletId },
+      select: { restaurantId: true },
+    });
+    if (!outlet || outlet.restaurantId !== restaurantId) {
+      throw new ForbiddenException('Outlet does not belong to this restaurant');
+    }
+  }
+
   async findCustomRoleById(id: string) {
     const role = await this.prisma.customRole.findUnique({ where: { id } });
     if (!role) throw new NotFoundException('Custom role not found');
@@ -170,7 +193,10 @@ export class UsersService {
   }
 
   async remove(id: string) {
-    return this.prisma.user.delete({ where: { id } });
+    return this.prisma.user.delete({
+      where: { id },
+      select: { id: true, name: true, user_id: true, role: true },
+    });
   }
 
   async getCustomRoles(restaurantId: string) {

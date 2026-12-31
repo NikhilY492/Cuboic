@@ -39,13 +39,14 @@ export class AdminService {
   }
 
   async getRobots() {
-    return this.prisma.robot.findMany({
+    const robots = await this.prisma.robot.findMany({
       include: {
         restaurant: {
           select: { name: true },
         },
       },
     });
+    return robots.map(({ secretKey: _secretKey, ...robot }) => robot);
   }
 
   async getAlerts(limit = 50) {
