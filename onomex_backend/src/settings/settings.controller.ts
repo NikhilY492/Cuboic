@@ -11,6 +11,7 @@ import {
 import { Permission } from '@onomex/shared';
 import { SettingsService } from './settings.service';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
+import { UpdateOutletDto } from './dto/update-outlet.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -51,7 +52,7 @@ export class SettingsController {
   async updateOutlet(
     @Req() req: any,
     @Param('id') id: string,
-    @Body() data: any,
+    @Body() data: UpdateOutletDto,
   ) {
     const outlet = await this.settingsService.findOutletById(id);
     if (!outlet) throw new NotFoundException('Outlet not found');

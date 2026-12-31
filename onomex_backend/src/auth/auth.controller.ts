@@ -7,7 +7,9 @@ import {
   Request,
   Body,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
+import { LOGIN_THROTTLE } from '../common/throttle';
 import { UsersService } from '../users/users.service';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
@@ -22,6 +24,7 @@ export class AuthController {
     private readonly usersService: UsersService,
   ) {}
 
+  @Throttle(LOGIN_THROTTLE)
   @UseGuards(LocalAuthGuard)
   @Post('login')
   login(@Request() req: any) {

@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, safeStorage } from 'electron'
 import { join } from 'node:path'
 import fs from 'node:fs'
 import { PosPrinter } from 'electron-pos-printer'
+import { isLocalUrl } from './security'
 
 
 // The built directory structure
@@ -35,11 +36,6 @@ function createWindow() {
     },
   })
 
-  // Test active push message to Renderer-process.
-  win.webContents.on('did-finish-load', () => {
-    win?.webContents.send('main-process-message', (new Date).toLocaleString())
-  })
-
   if (VITE_DEV_SERVER_URL) {
     win.loadURL(VITE_DEV_SERVER_URL)
   } else {
@@ -65,9 +61,12 @@ app.on('activate', () => {
 
 // Silence harmless Chromium disk cache corruption warnings by disabling it
 app.commandLine.appendSwitch('disable-http-cache');
-app.commandLine.appendSwitch('ignore-certificate-errors');
 
-app.on('certificate-error', (event, _webContents, _url, _error, _certificate, callback) => {
+app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {
+  if (!isLocalUrl(url)) {
+    callback(false)
+    return
+  }
   event.preventDefault()
   callback(true)
 })

@@ -7,6 +7,8 @@ import {
   UseGuards,
   Req,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { CUSTOMER_LOOKUP_THROTTLE } from '../common/throttle';
 import { CustomersService } from './customers.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -25,6 +27,7 @@ export class CustomersController {
     return this.customersService.findAll(resolved);
   }
 
+  @Throttle(CUSTOMER_LOOKUP_THROTTLE)
   @Get('lookup')
   findByPhone(
     @Query('phone') phone: string,
@@ -33,6 +36,7 @@ export class CustomersController {
     return this.customersService.findByPhone(phone, restaurantId);
   }
 
+  @Throttle(CUSTOMER_LOOKUP_THROTTLE)
   @Post('register')
   register(
     @Body() body: { phone: string; name: string; restaurantId?: string },

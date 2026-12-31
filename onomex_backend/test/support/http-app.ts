@@ -33,8 +33,13 @@ class FakeAuthGuard implements CanActivate {
 export async function createHttpApp(
   controllers: Type[],
   providers: Provider[],
+  imports: any[] = [],
 ): Promise<INestApplication> {
-  const module = await Test.createTestingModule({ controllers, providers })
+  const module = await Test.createTestingModule({
+    imports,
+    controllers,
+    providers,
+  })
     .overrideGuard(JwtAuthGuard)
     .useValue(new FakeAuthGuard(true))
     .overrideGuard(OptionalJwtAuthGuard)

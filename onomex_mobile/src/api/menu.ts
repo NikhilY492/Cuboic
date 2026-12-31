@@ -11,6 +11,17 @@ export interface MenuItem {
     image_url?: string;
     is_available: boolean;
     display_order: number;
+    outletOverrides?: Array<{ price?: number | null; isAvailable?: boolean | null }>;
+}
+
+/** `/menu/admin` returns base values plus this outlet's override; apply it. */
+export function forOutlet(item: MenuItem): MenuItem {
+    const override = item.outletOverrides?.[0];
+    return {
+        ...item,
+        price: override?.price ?? item.price,
+        is_available: override?.isAvailable ?? item.is_available,
+    };
 }
 
 export interface Category {
@@ -42,8 +53,8 @@ export interface UpdateMenuItemPayload {
 
 export const menuApi = {
     /** Fetch ALL items (including unavailable) — admin only */
-    getAll: (restaurantId: string) =>
-        api.get<MenuItem[]>('/menu/admin', { params: { restaurantId } }).then(r => r.data),
+    getAll: (restaurantId: string, outletId?: string | null) =>
+        api.get<MenuItem[]>('/menu/admin', { params: { restaurantId, ...(outletId ? { outletId } : {}) } }).then(r => r.data),
 
     /** Fetch categories for this restaurant */
     getCategories: (restaurantId: string) =>
@@ -61,7 +72,7 @@ export const menuApi = {
         api.patch(`/menu/bulk`, updates, { params: { restaurantId } }).then(r => r.data),
 
     toggleAvailability: (id: string, is_available: boolean) =>
-        api.patch<MenuItem>(`/menu/${id}/86`, { is_available }).then(r => r.data),
+        api.patch<MenuItem>(`/menu/${id}/toggle`, { is_available }).then(r => r.data),
 
     /** Create a new category for this restaurant */
     createCategory: (restaurantId: string, name: string): Promise<Category> =>

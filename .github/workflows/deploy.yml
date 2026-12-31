@@ -6,7 +6,28 @@ on:
       - main
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install backend dependencies
+        working-directory: onomex_backend
+        run: npm install
+      - name: Build shared package
+        working-directory: onomex_backend
+        run: npx tsc -p ../packages/shared/tsconfig.json
+      - name: Type check
+        working-directory: onomex_backend
+        run: npx tsc --noEmit
+      - name: Test
+        working-directory: onomex_backend
+        run: npx jest
+
   deploy:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - name: Deploy to AWS EC2

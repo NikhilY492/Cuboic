@@ -47,7 +47,7 @@ export function useGeofence({ lat, lng, radius, enabled }: GeofenceOptions): Geo
                 setStatus(dist <= radius ? 'inside' : 'outside');
             },
             (err) => {
-                if (err.code === GeolocationPositionError.PERMISSION_DENIED) {
+                if (err.code === err.PERMISSION_DENIED) {
                     setStatus('denied');
                 } else {
                     setStatus('unavailable');
@@ -64,7 +64,7 @@ export function useGeofence({ lat, lng, radius, enabled }: GeofenceOptions): Geo
     useEffect(() => {
         if (enabled && lat != null && lng != null) {
             check();
-        } else if (!enabled) {
+        } else {
             setStatus('inside');
         }
     }, [check, enabled, lat, lng]);

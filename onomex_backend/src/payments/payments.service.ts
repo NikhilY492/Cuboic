@@ -1,16 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { businessDayRange } from '../common/day-range';
 
 @Injectable()
 export class PaymentsService {
   constructor(private prisma: PrismaService) {}
 
-  findAll(
-    restaurantId: string,
-    from?: string,
-    to?: string,
-    outletId?: string,
-  ) {
+  findAll(restaurantId: string, from?: string, to?: string, outletId?: string) {
     return this.prisma.payment.findMany({
       where: {
         order: {
@@ -32,10 +28,11 @@ export class PaymentsService {
   }
 
   async getSummary(restaurantId: string, outletId?: string) {
-    const start = new Date();
-    start.setHours(0, 0, 0, 0);
-    const end = new Date();
-    end.setHours(23, 59, 59, 999);
+    const { start, end } = await businessDayRange(
+      this.prisma,
+      restaurantId,
+      outletId,
+    );
 
     const todayPayments = await this.prisma.payment.findMany({
       where: {
@@ -44,7 +41,7 @@ export class PaymentsService {
           ...(outletId ? { outletId } : {}),
         },
         status: 'Paid',
-        createdAt: { gte: start, lte: end },
+        createdAt: { gte: start, lt: end },
       },
     });
 

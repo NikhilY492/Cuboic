@@ -4,7 +4,7 @@ import {
     ActivityIndicator, Alert, ScrollView, Image, KeyboardAvoidingView, Platform, TextInput
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { menuApi, type MenuItem, type Category } from '../../api/menu';
+import { menuApi, forOutlet, type MenuItem, type Category } from '../../api/menu';
 import { tablesApi, type RestaurantTable } from '../../api/tables';
 import { ordersApi } from '../../api/orders';
 import { useAuth } from '../../context/AuthContext';
@@ -55,6 +55,7 @@ export function POSScreen() {
     const { colors, isDark } = useTheme();
     const insets = useSafeAreaInsets();
     const restaurantId = user?.restaurantId ?? '';
+    const outletId = user?.outletId;
 
     const [items, setItems] = useState<MenuItem[]>([]);
     const [categories, setCategories] = useState<Category[]>([]);
@@ -71,17 +72,17 @@ export function POSScreen() {
         if (!restaurantId) return;
         try {
             const [itemsData, catsData, tablesData] = await Promise.all([
-                menuApi.getAll(restaurantId),
+                menuApi.getAll(restaurantId, outletId),
                 menuApi.getCategories(restaurantId),
                 tablesApi.findAll(restaurantId),
             ]);
-            setItems(itemsData); // Show all items including 86'd
+            setItems(itemsData.map(forOutlet)); // Show all items including 86'd
             setCategories(catsData);
-            setTables(tablesData.filter(t => t.is_active));
+            setTables(tablesData.filter(t => t.is_active && String(t.table_number).toLowerCase() !== 'takeaway'));
         } catch {
             Alert.alert('Error', 'Failed to load POS data');
         }
-    }, [restaurantId]);
+    }, [restaurantId, outletId]);
 
     useEffect(() => { loadData().finally(() => setLoading(false)); }, [loadData]);
 
@@ -165,17 +166,19 @@ export function POSScreen() {
         try {
             const payload = {
                 restaurantId,
-                tableId: selectedTableId,
+                ...(outletId ? { outletId } : {}),
+                ...(selectedTableId === 'takeaway'
+                    ? { orderType: 'Takeaway' }
+                    : { orderType: 'DineIn', tableId: selectedTableId }),
                 items: cart.map(c => ({ itemId: c.item.id, quantity: c.quantity })),
-                total: cartTotal,
-                status: 'Confirmed' // Assuming kitchen should start preparing immediately
             };
             await ordersApi.create(payload);
             Alert.alert('Success', 'Order placed successfully!');
             setCart([]);
             setSelectedTableId(null);
-        } catch (err) {
-            Alert.alert('Error', 'Failed to place order. Please try again.');
+        } catch (err: any) {
+            const msg = err?.response?.data?.message;
+            Alert.alert('Error', (Array.isArray(msg) ? msg.join('\n') : msg) || 'Failed to place order. Please try again.');
         } finally {
             setIsPlacingOrder(false);
         }

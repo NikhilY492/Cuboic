@@ -11,7 +11,14 @@ import { OrdersService } from './orders.service';
 describe('OrdersService.cleanupStaleOrders', () => {
   const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000);
 
-  async function run(seed: any[], beforeDelete?: (orders: any[]) => void) {
+  let expireSessions: jest.Mock;
+
+  async function run(
+    seed: any[],
+    beforeDelete?: (orders: any[]) => void,
+    release: (id: string) => Promise<void> = () => Promise.resolve(),
+  ) {
+    expireSessions = jest.fn().mockResolvedValue({ count: 0 });
     let orders = seed.map((o) => ({ status: 'Pending', outletId: null, ...o }));
     const find = (where: any) => orders.filter((o) => matchesWhere(o, where));
     const prisma: any = {
@@ -30,7 +37,7 @@ describe('OrdersService.cleanupStaleOrders', () => {
         },
       },
       platformFee: { deleteMany: () => Promise.resolve({ count: 0 }) },
-      tableSession: { updateMany: () => Promise.resolve({ count: 0 }) },
+      tableSession: { updateMany: expireSessions },
       $transaction: (cb: any) => {
         beforeDelete?.(orders);
         return cb(prisma);
@@ -41,7 +48,10 @@ describe('OrdersService.cleanupStaleOrders', () => {
         OrdersService,
         { provide: PrismaService, useValue: prisma },
         { provide: EventsGateway, useValue: {} },
-        { provide: InventoryConsumptionService, useValue: {} },
+        {
+          provide: InventoryConsumptionService,
+          useValue: { releaseOrderReservation: release },
+        },
         { provide: AuditService, useValue: {} },
         { provide: UsersService, useValue: {} },
         { provide: EventEmitter2, useValue: {} },
@@ -51,12 +61,15 @@ describe('OrdersService.cleanupStaleOrders', () => {
     return orders;
   }
 
-  it.each(['Paid', 'Refunded'])('keeps a stale %s order and its payment', async (status) => {
-    const left = await run([
-      { id: 'o1', createdAt: hoursAgo(9), payment: { status } },
-    ]);
-    expect(left).toMatchObject([{ id: 'o1', payment: { status } }]);
-  });
+  it.each(['Paid', 'Refunded'])(
+    'keeps a stale %s order and its payment',
+    async (status) => {
+      const left = await run([
+        { id: 'o1', createdAt: hoursAgo(9), payment: { status } },
+      ]);
+      expect(left).toMatchObject([{ id: 'o1', payment: { status } }]);
+    },
+  );
 
   it('keeps an order that is paid while cleanup is running', async () => {
     const left = await run(
@@ -74,5 +87,19 @@ describe('OrdersService.cleanupStaleOrders', () => {
       { id: 'recent', createdAt: hoursAgo(1), payment: { status: 'Pending' } },
     ]);
     expect(left.map((o) => o.id)).toEqual(['recent']);
+  });
+
+  it('one failing order does not stop the rest or session expiry', async () => {
+    const stale = (id: string) => ({
+      id,
+      outletId: 'out-1',
+      createdAt: hoursAgo(9),
+      payment: { status: 'Pending' },
+    });
+    const left = await run([stale('bad'), stale('good')], undefined, (id) =>
+      id === 'bad' ? Promise.reject(new Error('broken')) : Promise.resolve(),
+    );
+    expect(left.map((o) => o.id)).toEqual(['bad']);
+    expect(expireSessions).toHaveBeenCalled();
   });
 });

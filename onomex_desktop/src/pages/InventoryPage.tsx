@@ -5,15 +5,15 @@ import { apiClient } from '../api/apiClient'
 import { analyticsApi } from '../api/analytics'
 import { useAuth } from '../contexts/AuthContext'
 import { PosIcon } from '../components/PosIcons'
+import { planInventoryImport } from '../utils/imports'
 
 interface InventoryItem {
   id: string
   name: string
-  sku?: string
   category?: string
   unit: string
   currentStock: number
-  reorderPoint: number
+  reorderLevel: number
   costPerUnit: number
 }
 
@@ -39,7 +39,7 @@ export default function InventoryPage() {
 
   const [adjustItem, setAdjustItem] = useState<InventoryItem | null>(null)
   const [adjustQty, setAdjustQty] = useState('')
-  const [adjustReason, setAdjustReason] = useState('Wastage / Spoilage')
+  const [adjustReason, setAdjustReason] = useState('Wastage')
 
   const [forecastItem, setForecastItem] = useState<InventoryItem | null>(null)
 
@@ -50,7 +50,6 @@ export default function InventoryPage() {
   const [newStock, setNewStock] = useState('0')
   const [newReorder, setNewReorder] = useState('5')
   const [newCost, setNewCost] = useState('0')
-  const [newSku, setNewSku] = useState('')
 
   const loadInventory = useCallback(async () => {
     if (!user?.outletId) {
@@ -93,18 +92,16 @@ export default function InventoryPage() {
   const enriched = useMemo(() => {
     return items.map((item) => {
       const pred = forecastMap[item.id]
-      const burnRate = Number(pred?.dailyBurnRate ?? pred?.avgDailyUsage ?? pred?.burnRate ?? 0)
+      const burnRate = Number(pred?.avgDailyUse ?? 0)
       const daysLeft =
-        pred?.estimatedDaysLeft !== undefined
-          ? Number(pred.estimatedDaysLeft)
-          : pred?.daysUntilStockout !== undefined
-          ? Number(pred.daysUntilStockout)
+        pred?.daysUntilStockout !== undefined
+          ? Math.max(0, Math.round(Number(pred.daysUntilStockout) * 10) / 10)
           : burnRate > 0
           ? Math.round((item.currentStock / burnRate) * 10) / 10
           : item.currentStock <= 0
           ? 0
           : 99
-      const isLow = item.currentStock <= item.reorderPoint
+      const isLow = item.currentStock <= item.reorderLevel
       const isUrgent = daysLeft <= 3 || item.currentStock <= 0
       return { ...item, burnRate, daysLeft, isLow, isUrgent, pred }
     })
@@ -125,7 +122,6 @@ export default function InventoryPage() {
       if (q) {
         return (
           i.name.toLowerCase().includes(q) ||
-          (i.sku || '').toLowerCase().includes(q) ||
           (i.category || '').toLowerCase().includes(q)
         )
       }
@@ -142,8 +138,8 @@ export default function InventoryPage() {
     try {
       await apiClient.post(`/inventory/items/${stockInItem.id}/stock-in`, {
         quantity: Number(stockInQty),
-        unitCost: stockInCost ? Number(stockInCost) : stockInItem.costPerUnit,
-        supplierName: stockInSupplier || undefined,
+        costPerUnit: stockInCost ? Number(stockInCost) : stockInItem.costPerUnit,
+        referenceId: stockInSupplier.trim() || undefined,
       })
       toast.success(`Added ${stockInQty} ${stockInItem.unit} to ${stockInItem.name}`)
       setStockInItem(null)
@@ -159,11 +155,19 @@ export default function InventoryPage() {
   const handleAdjustSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!adjustItem) return
+    const counted = Number(adjustQty)
+    const removed = Number((adjustItem.currentStock - counted).toFixed(6))
+    if (adjustReason !== 'Correction' && removed <= 0) {
+      toast.error(`${adjustReason} can only lower the stock. Choose "Stock count" to raise it.`)
+      return
+    }
     try {
-      await apiClient.post(`/inventory/items/${adjustItem.id}/adjust`, {
-        quantity: Number(adjustQty),
-        reason: adjustReason,
-      })
+      await apiClient.post(
+        `/inventory/items/${adjustItem.id}/adjust`,
+        adjustReason === 'Correction'
+          ? { type: 'Correction', countedStock: counted }
+          : { type: adjustReason, quantity: removed }
+      )
       toast.success(`Adjusted ${adjustItem.name} stock`)
       setAdjustItem(null)
       setAdjustQty('')
@@ -183,14 +187,12 @@ export default function InventoryPage() {
         category: newCat.trim() || 'General',
         unit: newUnit.trim() || 'kg',
         currentStock: Number(newStock || 0),
-        reorderPoint: Number(newReorder || 5),
+        reorderLevel: Number(newReorder || 0),
         costPerUnit: Number(newCost || 0),
-        sku: newSku.trim() || undefined,
       })
       toast.success('Ingredient added')
       setAddOpen(false)
       setNewName('')
-      setNewSku('')
       loadInventory()
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Failed to add ingredient')
@@ -211,11 +213,10 @@ export default function InventoryPage() {
   const handleExport = () => {
     const rows = enriched.map((i) => ({
       Name: i.name,
-      SKU: i.sku || '',
       Category: i.category || 'General',
       Unit: i.unit,
       CurrentStock: i.currentStock,
-      ReorderPoint: i.reorderPoint,
+      ReorderPoint: i.reorderLevel,
       CostPerUnit: i.costPerUnit,
       BurnPerDay: i.burnRate,
       DaysLeft: i.daysLeft >= 99 ? '99+' : i.daysLeft,
@@ -235,23 +236,25 @@ export default function InventoryPage() {
       const wb = XLSX.read(buf)
       const ws = wb.Sheets[wb.SheetNames[0]]
       const rows = XLSX.utils.sheet_to_json<Record<string, any>>(ws)
-      const payload = rows.map((r) => ({
-        name: r.Name || r.name,
-        sku: r.SKU || r.sku || undefined,
-        category: r.Category || r.category || 'General',
-        unit: r.Unit || r.unit || 'kg',
-        currentStock: Number(r.CurrentStock ?? r.currentStock ?? 0),
-        reorderPoint: Number(r.ReorderPoint ?? r.reorderPoint ?? 5),
-        costPerUnit: Number(r.CostPerUnit ?? r.costPerUnit ?? 0),
-      }))
-      await apiClient.patch('/inventory/items/bulk', payload, {
-        params: { outletId: user.outletId },
-      })
-      toast.success(`Imported ${payload.length} items`)
-      loadInventory()
+      const { updates, creates, counts } = planInventoryImport(rows, items, user.outletId)
+      if (updates.length > 0) {
+        await apiClient.patch('/inventory/items/bulk', updates, {
+          params: { outletId: user.outletId },
+        })
+      }
+      for (const item of creates) await apiClient.post('/inventory/items', item)
+      for (const { id, countedStock } of counts) {
+        await apiClient.post(`/inventory/items/${id}/adjust`, {
+          type: 'Correction',
+          countedStock,
+          notes: 'Spreadsheet import',
+        })
+      }
+      toast.success(`Imported ${rows.length} items (${creates.length} new)`)
     } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Bulk import failed')
+      toast.error(err.response?.data?.message || err.message || 'Bulk import failed')
     } finally {
+      loadInventory()
       e.target.value = ''
     }
   }
@@ -311,7 +314,7 @@ export default function InventoryPage() {
             <PosIcon name="search" size={16} />
             <input
               type="text"
-              placeholder="Search item, SKU or category..."
+              placeholder="Search item or category..."
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value)
@@ -422,7 +425,6 @@ export default function InventoryPage() {
                               <b>{item.name}</b>
                               <small style={{ color: 'var(--mu)' }}>
                                 {item.category || 'General'}
-                                {item.sku ? ` · ${item.sku}` : ''}
                               </small>
                             </div>
                           </td>
@@ -438,7 +440,7 @@ export default function InventoryPage() {
                             {item.daysLeft >= 99 ? '99+ d' : `${item.daysLeft} d`}
                           </td>
                           <td data-l="Reorder">
-                            {item.reorderPoint} {item.unit}
+                            {item.reorderLevel} {item.unit}
                           </td>
                           <td data-l="Cost">₹{Number(item.costPerUnit || 0).toFixed(0)}</td>
                           <td data-l="Status">
@@ -599,9 +601,9 @@ export default function InventoryPage() {
                 />
                 <label>Reason</label>
                 <select value={adjustReason} onChange={(e) => setAdjustReason(e.target.value)}>
-                  <option value="Wastage / Spoilage">Wastage / Spoilage</option>
-                  <option value="Audit Reconciliation">Audit Reconciliation</option>
-                  <option value="Manual Correction">Manual Correction</option>
+                  <option value="Wastage">Wastage</option>
+                  <option value="Spoilage">Spoilage</option>
+                  <option value="Correction">Stock count / correction</option>
                 </select>
               </div>
               <div className="mf">
@@ -674,21 +676,13 @@ export default function InventoryPage() {
                     />
                   </div>
                 </div>
-                <div className="f2">
-                  <div>
-                    <label>Cost Per Unit (₹)</label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={newCost}
-                      onChange={(e) => setNewCost(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label>SKU (Optional)</label>
-                    <input value={newSku} onChange={(e) => setNewSku(e.target.value)} />
-                  </div>
-                </div>
+                <label>Cost Per Unit (₹)</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={newCost}
+                  onChange={(e) => setNewCost(e.target.value)}
+                />
               </div>
               <div className="mf">
                 <button type="button" className="btn o" onClick={() => setAddOpen(false)}>
@@ -719,12 +713,12 @@ export default function InventoryPage() {
             <div className="mbd">
               {(() => {
                 const pred = forecastMap[forecastItem.id]
-                const burn = Number(pred?.dailyBurnRate ?? pred?.avgDailyUsage ?? 0.5)
+                const burn = Number(pred?.avgDailyUse ?? 0)
                 const days = Array.from({ length: 14 }, (_, d) => ({
                   day: `D+${d + 1}`,
                   level: Math.max(0, forecastItem.currentStock - burn * d),
                 }))
-                const maxLevel = Math.max(forecastItem.currentStock, forecastItem.reorderPoint, 1)
+                const maxLevel = Math.max(forecastItem.currentStock, forecastItem.reorderLevel, 1)
                 return (
                   <>
                     <div className="rsum" style={{ marginBottom: 16 }}>
@@ -743,7 +737,7 @@ export default function InventoryPage() {
                       <div>
                         <small>Reorder At</small>
                         <b>
-                          {forecastItem.reorderPoint} {forecastItem.unit}
+                          {forecastItem.reorderLevel} {forecastItem.unit}
                         </b>
                       </div>
                       <div>
@@ -761,7 +755,7 @@ export default function InventoryPage() {
                             style={{
                               height: `${hPct}%`,
                               background:
-                                d.level <= forecastItem.reorderPoint ? 'var(--rd)' : 'var(--pr)',
+                                d.level <= forecastItem.reorderLevel ? 'var(--rd)' : 'var(--pr)',
                             }}
                             title={`${d.day}: ${d.level.toFixed(1)} ${forecastItem.unit}`}
                           />

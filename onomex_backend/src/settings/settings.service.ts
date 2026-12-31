@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
+import { UpdateOutletDto } from './dto/update-outlet.dto';
 
 /** The Stripe secret is write-only: clients only learn whether one is saved. */
 function redactSettings(settings: any) {
@@ -114,7 +115,7 @@ export class SettingsService {
     return this.prisma.outlet.findUnique({ where: { id: outletId } });
   }
 
-  async updateOutlet(outletId: string, data: any) {
+  async updateOutlet(outletId: string, data: UpdateOutletDto) {
     return this.prisma.outlet.update({
       where: { id: outletId },
       data,

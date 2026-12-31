@@ -10,7 +10,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
-class OrderItemDto {
+export class OrderItemDto {
   @IsString()
   @IsNotEmpty()
   itemId: string;
@@ -29,9 +29,10 @@ export class CreateOrderDto {
   @IsOptional()
   outletId?: string;
 
+  /** Required for dine-in; takeaway orders share the restaurant's Takeaway table */
   @IsString()
-  @IsNotEmpty()
-  tableId: string;
+  @IsOptional()
+  tableId?: string;
 
   @IsString()
   @IsOptional()

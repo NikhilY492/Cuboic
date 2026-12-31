@@ -57,20 +57,19 @@ export class RobotsService {
     const clean = identifier.trim();
     if (!clean) return null;
 
-    const byId = await this.prisma.robot.findUnique({ where: { id: clean } });
-    if (byId) return byId;
-
-    return this.prisma.robot.findFirst({
-      where: {
-        name: { equals: clean, mode: 'insensitive' },
-        ...(isAdmin
-          ? {}
-          : {
-              restaurantId: restaurantId ?? undefined,
-              ...(outletId ? { OR: [{ outletId }, { outletId: null }] } : {}),
-            }),
-      },
-    });
+    if (!isAdmin && !restaurantId) return null;
+    const scope = isAdmin
+      ? {}
+      : {
+          restaurantId: restaurantId!,
+          ...(outletId ? { OR: [{ outletId }, { outletId: null }] } : {}),
+        };
+    return (
+      (await this.prisma.robot.findFirst({ where: { id: clean, ...scope } })) ??
+      this.prisma.robot.findFirst({
+        where: { name: { equals: clean, mode: 'insensitive' }, ...scope },
+      })
+    );
   }
 
   sanitize(robot: any) {
@@ -110,16 +109,19 @@ export class RobotsService {
   async updateTelemetry(robotId: string, telemetry: any) {
     const existing = await this.prisma.robot.findUnique({
       where: { id: robotId },
-      select: { status: true },
+      select: { status: true, currentDeliveryId: true },
     });
 
     const reportedStatus = telemetry?.status as RobotStatus | undefined;
     let nextStatus: RobotStatus | undefined;
-    if (
-      existing?.status === 'Returning' &&
-      reportedStatus === 'Idle'
-    ) {
+    if (existing?.status === 'Returning' && reportedStatus === 'Idle') {
       nextStatus = 'Idle';
+    } else if (
+      reportedStatus === 'Idle' &&
+      (existing?.status === 'Charging' || existing?.status === 'Error')
+    ) {
+      // Recovered: resume the delivery it was on, if there still is one
+      nextStatus = existing.currentDeliveryId ? 'Delivering' : 'Idle';
     } else if (reportedStatus === 'Error' || reportedStatus === 'Charging') {
       nextStatus = reportedStatus;
     }

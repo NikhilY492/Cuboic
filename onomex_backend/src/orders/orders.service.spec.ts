@@ -31,7 +31,11 @@ function makePrisma() {
       findMany: jest.fn(),
     },
     menuItem: { findMany: jest.fn() },
-    table: { findUnique: jest.fn() },
+    table: {
+      findFirst: jest
+        .fn()
+        .mockResolvedValue({ id: 'table-1', outletId: 'outlet-1' }),
+    },
     outlet: { findFirst: jest.fn().mockResolvedValue({ id: 'outlet-1' }) },
     restaurantSettings: { findUnique: jest.fn().mockResolvedValue(null) },
     tableSession: {
@@ -39,7 +43,11 @@ function makePrisma() {
       create: jest.fn(),
       update: jest.fn(),
     },
-    payment: { update: jest.fn(), updateMany: jest.fn(), deleteMany: jest.fn() },
+    payment: {
+      update: jest.fn(),
+      updateMany: jest.fn(),
+      deleteMany: jest.fn(),
+    },
     platformFee: {
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn(),
@@ -334,8 +342,22 @@ describe('OrdersService', () => {
     it('sets status to Delivered when all items are delivered', async () => {
       const order = makeOrder({
         orderItems: [
-          { id: 'oi-1', menuItemId: 'item-1', name: 'A', unitPrice: 100, quantity: 1, isDelivered: true },
-          { id: 'oi-2', menuItemId: 'item-2', name: 'B', unitPrice: 100, quantity: 1, isDelivered: true },
+          {
+            id: 'oi-1',
+            menuItemId: 'item-1',
+            name: 'A',
+            unitPrice: 100,
+            quantity: 1,
+            isDelivered: true,
+          },
+          {
+            id: 'oi-2',
+            menuItemId: 'item-2',
+            name: 'B',
+            unitPrice: 100,
+            quantity: 1,
+            isDelivered: true,
+          },
         ],
         status: 'Ready',
       });
@@ -434,9 +456,9 @@ describe('OrdersService', () => {
       prisma.order.findUnique.mockResolvedValue(targetOrder);
       prisma.order.findMany.mockResolvedValue([sourceOrder]);
 
-      await expect(
-        service.mergeOrders('order-1', ['order-2']),
-      ).rejects.toThrow(BadRequestException);
+      await expect(service.mergeOrders('order-1', ['order-2'])).rejects.toThrow(
+        BadRequestException,
+      );
     });
   });
 

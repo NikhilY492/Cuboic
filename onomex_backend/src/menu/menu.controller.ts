@@ -19,6 +19,8 @@ import { MenuService } from './menu.service';
 import { QueryMenuDto } from './dto/query-menu.dto';
 import { CreateMenuItemDto } from './dto/create-menu-item.dto';
 import { UpdateMenuItemDto } from './dto/update-menu-item.dto';
+import { BulkMenuUpdateDto } from './dto/bulk-menu-update.dto';
+import { bulkBody } from '../common/pipes/bulk-body.pipe';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -131,7 +133,7 @@ export class MenuController {
   async bulkUpdate(
     @Req() req: any,
     @Query('restaurantId') restaurantId: string,
-    @Body() body: Array<{ id: string; data: Partial<UpdateMenuItemDto> }>,
+    @Body(bulkBody(BulkMenuUpdateDto)) body: BulkMenuUpdateDto[],
   ) {
     const resolved = resolveTenantRestaurantId(req.user, restaurantId);
     const items = await this.menuService.bulkUpdate(resolved, body);

@@ -9,6 +9,7 @@ import { OrdersService } from '../orders/orders.service';
 import { EventsGateway } from '../events/events.gateway';
 import { AuthService } from '../auth/auth.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { UsersService } from '../users/users.service';
 import { Permission, SocketEvents } from '@onomex/shared';
 
 function makeSocket(id: string, data: Record<string, any> = {}) {
@@ -31,6 +32,8 @@ describe('RobotRuntimeGateway', () => {
   let eventsGateway: any;
   let authService: any;
   let prisma: any;
+  let jwtService: any;
+  let usersService: any;
   let roomEmitter: { emit: jest.Mock };
 
   beforeEach(async () => {
@@ -61,6 +64,8 @@ describe('RobotRuntimeGateway', () => {
     ordersService = { findByBillNumber: jest.fn() };
     eventsGateway = { emitToRestaurant: jest.fn() };
     authService = { validateUser: jest.fn(), login: jest.fn() };
+    jwtService = { verify: jest.fn() };
+    usersService = { isActive: jest.fn().mockResolvedValue(true) };
     prisma = { table: { findMany: jest.fn().mockResolvedValue([]) } };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -73,7 +78,8 @@ describe('RobotRuntimeGateway', () => {
         { provide: OrdersService, useValue: ordersService },
         { provide: EventsGateway, useValue: eventsGateway },
         { provide: AuthService, useValue: authService },
-        { provide: JwtService, useValue: { verify: jest.fn() } },
+        { provide: JwtService, useValue: jwtService },
+        { provide: UsersService, useValue: usersService },
         { provide: PrismaService, useValue: prisma },
       ],
     }).compile();
@@ -102,6 +108,25 @@ describe('RobotRuntimeGateway', () => {
     ],
     lastSeen: new Date(),
     ...overrides,
+  });
+
+  describe('operator_auth', () => {
+    it.each([true, false])(
+      'active=%s decides whether a valid token is accepted',
+      async (active) => {
+        jwtService.verify.mockReturnValue({
+          sub: 'u1',
+          role: 'Owner',
+          restaurantId: 'rest-1',
+          permissions: Object.values(Permission),
+        });
+        usersService.isActive.mockResolvedValue(active);
+        const sock = makeSocket('s-1');
+        const res = await gateway.handleOperatorTokenAuth({ token: 't' }, sock);
+        expect(res.success).toBe(active);
+        expect(Boolean(sock.data.operator)).toBe(active);
+      },
+    );
   });
 
   describe('robot_connect', () => {
@@ -139,7 +164,11 @@ describe('RobotRuntimeGateway', () => {
       expect(sock.join).toHaveBeenCalledWith('rob-1');
       expect(sock.emit).toHaveBeenCalledWith(
         'robot_connected',
-        expect.objectContaining({ robotId: 'rob-1', name: 'CuboBot-1', speed: 0 }),
+        expect.objectContaining({
+          robotId: 'rob-1',
+          name: 'CuboBot-1',
+          speed: 0,
+        }),
       );
       const emitArgs = eventsGateway.emitToRestaurant.mock.calls[0];
       expect(emitArgs[1]).toBe(SocketEvents.RobotUpdated);
@@ -149,12 +178,26 @@ describe('RobotRuntimeGateway', () => {
 
   describe('robot_telemetry', () => {
     it('accepts fleet-server `data` shape with name, persists speed, and emits robot:updated', async () => {
-      runtimeService.registerRobot('rob-1', 's-1', 'rest-1', 'outlet-1', 'CuboBot-1', 'Automatic');
-      const updated = makeRobot({ battery: 82, speed: 0.7, location: { x: 4, y: 5 } });
+      runtimeService.registerRobot(
+        'rob-1',
+        's-1',
+        'rest-1',
+        'outlet-1',
+        'CuboBot-1',
+        'Automatic',
+      );
+      const updated = makeRobot({
+        battery: 82,
+        speed: 0.7,
+        location: { x: 4, y: 5 },
+      });
       robotsService.updateTelemetry.mockResolvedValue(updated);
 
       await gateway.handleTelemetry(
-        { robotId: 'CuboBot-1', data: { battery: 82, location: { x: 4, y: 5 }, speed: 0.7 } },
+        {
+          robotId: 'CuboBot-1',
+          data: { battery: 82, location: { x: 4, y: 5 }, speed: 0.7 },
+        },
         makeSocket('s-1'),
       );
 
@@ -178,7 +221,11 @@ describe('RobotRuntimeGateway', () => {
           robotId: 'rob-1',
           name: 'CuboBot-1',
           speed: 0.7,
-          data: expect.objectContaining({ name: 'CuboBot-1', battery: 82, speed: 0.7 }),
+          data: expect.objectContaining({
+            name: 'CuboBot-1',
+            battery: 82,
+            speed: 0.7,
+          }),
         }),
       );
       expect(eventsGateway.emitToRestaurant).toHaveBeenCalledWith(
@@ -192,7 +239,14 @@ describe('RobotRuntimeGateway', () => {
 
   describe('bill-number delivery workflow', () => {
     beforeEach(() => {
-      runtimeService.registerRobot('rob-1', 's-1', 'rest-1', 'outlet-1', 'CuboBot-1', 'Automatic');
+      runtimeService.registerRobot(
+        'rob-1',
+        's-1',
+        'rest-1',
+        'outlet-1',
+        'CuboBot-1',
+        'Automatic',
+      );
     });
 
     it('looks up a Ready DineIn order by bill number and returns tableNumber', async () => {
@@ -209,7 +263,10 @@ describe('RobotRuntimeGateway', () => {
         },
       });
 
-      const res = await gateway.handleLookupBill({ billNumber: 'ABCD1234' }, sock);
+      const res = await gateway.handleLookupBill(
+        { billNumber: 'ABCD1234' },
+        sock,
+      );
       expect(res).toMatchObject({
         found: true,
         orderId: 'ord-abcd1234',
@@ -234,32 +291,61 @@ describe('RobotRuntimeGateway', () => {
           items: [],
         },
       });
-      prisma.table.findMany.mockResolvedValue([{ id: 'tbl-5', table_number: 'T5' }]);
+      prisma.table.findMany.mockResolvedValue([
+        { id: 'tbl-5', table_number: 'T5' },
+      ]);
       deliveriesService.create.mockResolvedValue({
         id: 'del-1',
         robotId: 'rob-1',
         status: 'InTransit',
-        stops: [{ orderId: 'ord-abcd1234', tableId: 'tbl-5', cabinets: ['C1'], sequence: 1, status: 'Pending' }],
+        stops: [
+          {
+            orderId: 'ord-abcd1234',
+            tableId: 'tbl-5',
+            cabinets: ['C1'],
+            sequence: 1,
+            status: 'Pending',
+          },
+        ],
       });
 
-      const res = await gateway.handleRobotStartDelivery({ billNumber: 'ABCD1234' }, sock);
+      const res = await gateway.handleRobotStartDelivery(
+        { billNumber: 'ABCD1234' },
+        sock,
+      );
       expect(deliveriesService.create).toHaveBeenCalledWith({
         restaurantId: 'rest-1',
         outletId: 'outlet-1',
         robotId: 'rob-1',
-        stops: [{ orderId: 'ord-abcd1234', tableId: 'tbl-5', cabinets: ['C1'], sequence: 1 }],
+        stops: [
+          {
+            orderId: 'ord-abcd1234',
+            tableId: 'tbl-5',
+            cabinets: ['C1'],
+            sequence: 1,
+          },
+        ],
       });
       expect(res).toMatchObject({
         ok: true,
         deliveryId: 'del-1',
-        stops: [expect.objectContaining({ tableNumber: 'T5', cabinets: ['C1'] })],
+        stops: [
+          expect.objectContaining({ tableNumber: 'T5', cabinets: ['C1'] }),
+        ],
       });
     });
   });
 
   describe('control_to_robot & manual/stop override', () => {
     beforeEach(() => {
-      runtimeService.registerRobot('rob-1', 's-robot', 'rest-1', 'outlet-1', 'CuboBot-1', 'Automatic');
+      runtimeService.registerRobot(
+        'rob-1',
+        's-robot',
+        'rest-1',
+        'outlet-1',
+        'CuboBot-1',
+        'Automatic',
+      );
     });
 
     it('rejects unauthenticated control_to_robot commands', async () => {
@@ -282,11 +368,22 @@ describe('RobotRuntimeGateway', () => {
           permissions: [Permission.DispatchRobots],
         },
       });
-      const activeRobot = makeRobot({ mode: 'Manual', currentDeliveryId: 'del-99', status: 'Delivering' });
-      const postCancelRobot = makeRobot({ mode: 'Manual', currentDeliveryId: null, status: 'Idle' });
+      const activeRobot = makeRobot({
+        mode: 'Manual',
+        currentDeliveryId: 'del-99',
+        status: 'Delivering',
+      });
+      const postCancelRobot = makeRobot({
+        mode: 'Manual',
+        currentDeliveryId: null,
+        status: 'Idle',
+      });
       robotsService.updateMode.mockResolvedValue(activeRobot);
       robotsService.findOne.mockResolvedValue(postCancelRobot);
-      deliveriesService.cancel.mockResolvedValue({ id: 'del-99', status: 'Cancelled' });
+      deliveriesService.cancel.mockResolvedValue({
+        id: 'del-99',
+        status: 'Cancelled',
+      });
 
       const res = await gateway.handleControlToRobot(
         { robotId: 'CuboBot-1', command: { mode: 'manual', rpm: 100 } },
@@ -295,9 +392,15 @@ describe('RobotRuntimeGateway', () => {
 
       expect(res).toEqual({ ok: true });
       expect(gateway.server.to).toHaveBeenCalledWith('s-robot');
-      expect(roomEmitter.emit).toHaveBeenCalledWith('robot_control', { mode: 'manual', rpm: 100 });
+      expect(roomEmitter.emit).toHaveBeenCalledWith('robot_control', {
+        mode: 'manual',
+        rpm: 100,
+      });
       expect(robotsService.updateMode).toHaveBeenCalledWith('rob-1', 'Manual');
-      expect(deliveriesService.cancel).toHaveBeenCalledWith('del-99', 'MANUAL_OVERRIDE');
+      expect(deliveriesService.cancel).toHaveBeenCalledWith(
+        'del-99',
+        'MANUAL_OVERRIDE',
+      );
       expect(runtimeService.getRobot('rob-1')?.mode).toBe('Manual');
       expect(eventsGateway.emitToRestaurant).toHaveBeenCalledWith(
         'rest-1',
@@ -345,8 +448,17 @@ describe('RobotRuntimeGateway', () => {
 
   describe('handleDisconnect', () => {
     it('marks robot offline and broadcasts robot:updated', async () => {
-      runtimeService.registerRobot('rob-1', 's-1', 'rest-1', 'outlet-1', 'CuboBot-1', 'Automatic');
-      robotsService.markOffline.mockResolvedValue(makeRobot({ isOnline: false }));
+      runtimeService.registerRobot(
+        'rob-1',
+        's-1',
+        'rest-1',
+        'outlet-1',
+        'CuboBot-1',
+        'Automatic',
+      );
+      robotsService.markOffline.mockResolvedValue(
+        makeRobot({ isOnline: false }),
+      );
 
       await gateway.handleDisconnect(makeSocket('s-1'));
 

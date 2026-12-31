@@ -4,11 +4,13 @@ interface ConfirmTableMoveModalProps {
     open: boolean;
     orderCount: number;
     newTableNumber: string;
+    moving?: boolean;
+    error?: string;
     onCancel: () => void;
     onConfirm: (moveOrders: boolean) => void;
 }
 
-export function ConfirmTableMoveModal({ open, orderCount, newTableNumber, onCancel, onConfirm }: ConfirmTableMoveModalProps) {
+export function ConfirmTableMoveModal({ open, orderCount, newTableNumber, moving, error, onCancel, onConfirm }: ConfirmTableMoveModalProps) {
     if (!open) return null;
 
     return (
@@ -26,12 +28,13 @@ export function ConfirmTableMoveModal({ open, orderCount, newTableNumber, onCanc
                     You're moving to <strong>Table {newTableNumber}</strong> but you have <strong>{orderCount} active order{orderCount > 1 ? 's' : ''}</strong>.
                     Do you want to automatically move your existing orders to the new table?
                 </p>
+                {error && <p role="alert" className="confirm-modal__text" style={{ color: 'var(--red, #dc2626)' }}>{error}</p>}
 
                 <div className="confirm-modal__actions">
-                    <button className="confirm-modal__btn confirm-modal__btn--primary" onClick={() => onConfirm(true)}>
+                    <button className="confirm-modal__btn confirm-modal__btn--primary" disabled={moving} onClick={() => onConfirm(true)}>
                         Yes, move {orderCount === 1 ? 'it' : 'them'}
                     </button>
-                    <button className="confirm-modal__btn confirm-modal__btn--secondary" onClick={() => onConfirm(false)}>
+                    <button className="confirm-modal__btn confirm-modal__btn--secondary" disabled={moving} onClick={() => onConfirm(false)}>
                         No, keep at old table
                     </button>
                     <button className="confirm-modal__btn confirm-modal__btn--ghost" onClick={onCancel}>

@@ -1,7 +1,7 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { getRestaurant, getCategories, getMenuItems, type Category, type MenuItem } from '../api/menu';
-import { updateOrderTable, checkSession } from '../api/orders';
+import { getOrder, updateOrderTable, checkSession } from '../api/orders';
 import { useCart } from '../hooks/useCart';
 import { ItemCard } from '../components/ItemCard';
 import { CartDrawer } from '../components/CartDrawer';
@@ -51,6 +51,8 @@ export function MenuPage() {
     const [ordersOpen, setOrdersOpen] = useState(false);
     const [tablesOpen, setTablesOpen] = useState(false);
     const [pendingTableMove, setPendingTableMove] = useState<{ id: string; number: string } | null>(null);
+    const [movingOrders, setMovingOrders] = useState(false);
+    const [moveError, setMoveError] = useState('');
     const [searchOpen, setSearchOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [tableLabel, setTableLabel] = useState<string>('');
@@ -132,6 +134,7 @@ export function MenuPage() {
         if (activeOrders.length > 0) {
             const tbl = availableTables.find(t => t.id === newTableId);
             if (tbl) {
+                setMoveError('');
                 setPendingTableMove({ id: tbl.id, number: tbl.table_number.toString() });
             }
             setTablesOpen(false);
@@ -142,10 +145,20 @@ export function MenuPage() {
 
     const proceedWithTableMove = async (newTableId: string, moveOrders: boolean) => {
         if (moveOrders && activeOrders.length > 0) {
+            setMoveError('');
+            setMovingOrders(true);
             try {
-                await Promise.all(activeOrders.map(o => updateOrderTable(o.id, newTableId)));
+                await Promise.all(activeOrders.map(async ({ id }) => {
+                    const { status } = await getOrder(id);
+                    if (status === 'Delivered' || status === 'Cancelled') return;
+                    await updateOrderTable(id, newTableId);
+                }));
             } catch (err) {
                 console.error("Failed to move active orders to new table", err);
+                setMoveError('We could not move your orders. Please try again or ask our staff.');
+                return;
+            } finally {
+                setMovingOrders(false);
             }
         }
         setParams(prev => {
@@ -153,8 +166,8 @@ export function MenuPage() {
             next.set('t', newTableId);
             return next;
         });
-        // Clear cart if swapping table
-        cart.clear();
+        // Clear cart if swapping table, but not when picking the first one
+        if (tableId) cart.clear();
         setPendingTableMove(null);
         setTablesOpen(false);
     };
@@ -175,12 +188,11 @@ export function MenuPage() {
         proceedWithAuth(cust);
     };
 
-    const handleGeofenceCleared = useCallback(() => {
+    const handleGeofenceCleared = () => {
         setGeofenceGateOpen(false);
         const cust = getCustomer();
         if (cust) proceedWithAuth(cust);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    };
 
     const proceedWithAuth = (customer: Customer) => {
         if (!tableId) {
@@ -225,7 +237,7 @@ export function MenuPage() {
         setCustomerSession(c);
         setCustomer(c);
         setAuthOpen(false);
-        proceedWithAuth(c);
+        handleCheckoutInit(); // signing in must not skip the location check
     };
 
     interface FlyingItem {
@@ -437,6 +449,22 @@ export function MenuPage() {
         );
     }
 
+    const confirmTableMove = (
+        <ConfirmTableMoveModal
+            open={!!pendingTableMove}
+            orderCount={activeOrders.length}
+            newTableNumber={pendingTableMove?.number || ''}
+            moving={movingOrders}
+            error={moveError}
+            onCancel={() => setPendingTableMove(null)}
+            onConfirm={(moveOrders) => {
+                if (pendingTableMove) {
+                    proceedWithTableMove(pendingTableMove.id, moveOrders);
+                }
+            }}
+        />
+    );
+
     if (!tableId && !loading && restaurantName) {
         return (
             <div className="menu-page" style={{ height: '100vh', display: 'flex', flexDirection: 'column', backgroundColor: 'var(--bg)' }}>
@@ -494,6 +522,7 @@ export function MenuPage() {
                     currentTableId={tableId}
                     onSelect={handleTableSelect}
                 />
+                {confirmTableMove}
             </div>
         );
     }
@@ -807,17 +836,7 @@ export function MenuPage() {
             />
 
             {/* ── Confirm table move modal ───────────────────────── */}
-            <ConfirmTableMoveModal
-                open={!!pendingTableMove}
-                orderCount={activeOrders.length}
-                newTableNumber={pendingTableMove?.number || ''}
-                onCancel={() => setPendingTableMove(null)}
-                onConfirm={(moveOrders) => {
-                    if (pendingTableMove) {
-                        proceedWithTableMove(pendingTableMove.id, moveOrders);
-                    }
-                }}
-            />
+            {confirmTableMove}
         </div>
     );
 }

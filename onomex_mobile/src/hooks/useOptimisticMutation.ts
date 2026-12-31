@@ -1,6 +1,5 @@
 import { useCallback, useState } from 'react';
-import { Alert } from 'react-native';
-import { useMutationQueue, MutationType } from './useMutationQueue';
+import { alertMutationFailure, useMutationQueue, type MutationType } from './useMutationQueue';
 
 export function useOptimisticMutation<T>(
     initialState: T,
@@ -31,23 +30,12 @@ export function useOptimisticMutation<T>(
         // 4. Try drain immediately if online
         if (isOnline) {
             try {
-                await drain();
+                await drain(mutation.id);
                 setIsPending(false);
             } catch (e: any) {
-                if (e.message === 'STALE_VERSION') {
-                    // 409 Conflict logic
-                    onStateUpdate(snapshot); // Rollback
-                    setIsPending(false);
-                    Alert.alert(
-                        "Order Updated",
-                        "This order was modified by someone else. Your changes could not be applied.",
-                        [{ text: "OK", onPress: onConflictCallback }]
-                    );
-                } else {
-                    // Keep in queue, rollback optimistic UI
-                    onStateUpdate(snapshot);
-                    setIsPending(false);
-                }
+                onStateUpdate(snapshot); // Rollback; an unsent change stays queued
+                setIsPending(false);
+                alertMutationFailure(e, onConflictCallback);
             }
         } else {
             // Offline - UI stays optimistic, will drain later

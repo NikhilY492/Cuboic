@@ -11,6 +11,7 @@ import { Server, Socket } from 'socket.io';
 import { RobotsService } from '../robots/robots.service';
 import { RobotRuntimeService } from '../robot-runtime/robot-runtime.service';
 import { JwtService } from '@nestjs/jwt';
+import { UsersService } from '../users/users.service';
 
 /**
  * Tracks who is connected on the /webrtc namespace.
@@ -58,6 +59,7 @@ export class RobotWebRtcGateway
     private readonly robotsService: RobotsService,
     private readonly runtimeService: RobotRuntimeService,
     private readonly jwtService: JwtService,
+    private readonly usersService: UsersService,
   ) {}
 
   // ─── Lifecycle ────────────────────────────────────────────────────────────
@@ -150,6 +152,12 @@ export class RobotWebRtcGateway
       return;
     }
 
+    if (!(await this.usersService.isActive(payload.sub))) {
+      client.emit('webrtc:auth_failed', { reason: 'Account is deactivated' });
+      client.disconnect();
+      return;
+    }
+
     const robot = await this.robotsService.findOne(robotId);
     if (!robot || robot.restaurantId !== payload.restaurantId) {
       client.emit('webrtc:auth_failed', { reason: 'Access denied' });
@@ -224,9 +232,9 @@ export class RobotWebRtcGateway
       return;
     }
 
-    console.log(`[WebRTC] Relaying answer to robot ${data.robotId}`);
-    client.to(data.robotId).emit('webrtc:answer', {
-      robotId: data.robotId,
+    console.log(`[WebRTC] Relaying answer to robot ${peer.robotId}`);
+    client.to(peer.robotId).emit('webrtc:answer', {
+      robotId: peer.robotId,
       sdp: data.sdp,
       fromSocketId: client.id,
     });

@@ -116,7 +116,10 @@ export default function OrdersPage() {
   const pageSize = 10
 
   const [selectedIds, setSelectedIds] = useState<string[]>([])
-  const [inspectOrder, setInspectOrder] = useState<RawOrder | null>(null)
+  // The open order is read from `orders`, so it always has the latest version.
+  // The copy kept here is only used for a scanned order that is not in the list.
+  const [inspected, setInspectOrder] = useState<RawOrder | null>(null)
+  const inspectOrder = inspected && (orders.find((o) => o.id === inspected.id) ?? inspected)
   const [scanModalOpen, setScanModalOpen] = useState(false)
   const [manualCode, setManualCode] = useState('')
 
@@ -220,12 +223,17 @@ export default function OrdersPage() {
     }
 
     try {
-      await apiClient.patch(`/orders/${order.id}/status`, { status: target, version: order.version })
+      const { data } = await apiClient.patch(`/orders/${order.id}/status`, {
+        status: target,
+        version: order.version,
+      })
       toast.success(`Order moved to ${target}`)
-      setOrders((prev) => prev.map((o) => (o.id === order.id ? { ...o, status: target } : o)))
-      if (inspectOrder?.id === order.id) setInspectOrder({ ...order, status: target })
+      const updated: RawOrder = { ...order, ...data, status: target }
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? updated : o)))
+      setInspectOrder((prev) => (prev?.id === order.id ? updated : prev))
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Status update failed')
+      if (err.response?.status === 409) loadData()
     }
   }
 

@@ -7,6 +7,15 @@ services:
       - "3000:3000"
     env_file:
       - .env
+    environment:
+      # Inside the compose network Redis is reached by its service name
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    volumes:
+      # Uploaded menu images; without this every deploy deletes them
+      - uploads:/app/onomex_backend/uploads
+    depends_on:
+      - redis
     restart: always
 
   customer:
@@ -20,5 +29,9 @@ services:
   redis:
     image: redis:alpine
     ports:
-      - "6379:6379"
+      # This machine only: Redis has no password
+      - "127.0.0.1:6379:6379"
     restart: always
+
+volumes:
+  uploads:

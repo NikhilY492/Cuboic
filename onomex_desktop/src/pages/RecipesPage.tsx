@@ -4,17 +4,24 @@ import toast from 'react-hot-toast'
 import { apiClient } from '../api/apiClient'
 import { useAuth } from '../contexts/AuthContext'
 import { HexBadge, PosIcon } from '../components/PosIcons'
+import { findByName, planMenuImport } from '../utils/imports'
+import { forOutlet } from '../utils/menu'
 
 interface MenuItem {
   id: string
   name: string
   price: number
   categoryId?: string
-  category?: { id: string; name: string }
+}
+
+interface Category {
+  id: string
+  name: string
 }
 
 interface InventoryItem {
   id: string
+  ingredientId?: string | null
   name: string
   unit: string
   costPerUnit: number
@@ -22,10 +29,22 @@ interface InventoryItem {
 }
 
 interface BomEntry {
-  inventoryItemId: string
+  /** Canonical ingredient id; an old stock item without one uses its own id */
+  key: string
+  name?: string
+  unit?: string
   quantityRequired: number
-  inventoryItem?: InventoryItem
 }
+
+const stockKey = (item: InventoryItem) => item.ingredientId || item.id
+
+const toBomRows = (ingredients: any[] = []): BomEntry[] =>
+  ingredients.map((ing) => ({
+    key: ing.ingredientId,
+    name: ing.ingredient?.name,
+    unit: ing.ingredient?.unit,
+    quantityRequired: Number(ing.quantity ?? 0),
+  }))
 
 interface RecipeData {
   id?: string
@@ -39,6 +58,7 @@ export default function RecipesPage() {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const [menuItems, setMenuItems] = useState<MenuItem[]>([])
+  const [categoryList, setCategoryList] = useState<Category[]>([])
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([])
   const [recipeMap, setRecipeMap] = useState<Record<string, RecipeData>>({})
   const [loading, setLoading] = useState(true)
@@ -69,17 +89,19 @@ export default function RecipesPage() {
     }
     setLoading(true)
     try {
-      const [menuRes, invRes, recRes] = await Promise.allSettled([
-        apiClient.get('/menu', { params: { restaurantId: rId } }),
+      const [menuRes, invRes, recRes, catRes] = await Promise.allSettled([
+        apiClient.get('/menu/admin', { params: { restaurantId: rId, outletId: oId || undefined } }),
         oId ? apiClient.get('/inventory/items', { params: { outletId: oId } }) : Promise.resolve({ data: [] }),
         apiClient.get('/recipes', { params: { restaurantId: rId } }),
+        apiClient.get('/categories', { params: { restaurantId: rId } }),
       ])
 
-      const loadedMenu: MenuItem[] = menuRes.status === 'fulfilled' ? menuRes.value.data || [] : []
+      const loadedMenu: MenuItem[] = menuRes.status === 'fulfilled' ? (menuRes.value.data || []).map(forOutlet) : []
+      if (catRes.status === 'fulfilled') setCategoryList(catRes.value.data || [])
       const loadedInv: InventoryItem[] = invRes.status === 'fulfilled' ? invRes.value.data || [] : []
       setMenuItems(loadedMenu)
       setInventoryItems(loadedInv)
-      if (loadedInv.length > 0 && !addInvId) setAddInvId(loadedInv[0].id)
+      if (loadedInv.length > 0 && !addInvId) setAddInvId(stockKey(loadedInv[0]))
 
       const map: Record<string, RecipeData> = {}
       if (recRes.status === 'fulfilled' && Array.isArray(recRes.value.data)) {
@@ -89,11 +111,7 @@ export default function RecipesPage() {
               id: r.id,
               menuItemId: r.menuItemId,
               instructions: r.instructions || '',
-              ingredients: (r.ingredients || []).map((ing: any) => ({
-                inventoryItemId: ing.inventoryItemId || ing.inventoryItem?.id,
-                quantityRequired: Number(ing.quantityRequired ?? ing.quantity ?? 0),
-                inventoryItem: ing.inventoryItem,
-              })),
+              ingredients: toBomRows(r.ingredients),
             }
           }
         })
@@ -113,7 +131,7 @@ export default function RecipesPage() {
 
   const invById = useMemo(() => {
     const m = new Map<string, InventoryItem>()
-    inventoryItems.forEach((i) => m.set(i.id, i))
+    inventoryItems.forEach((i) => m.set(stockKey(i), i))
     return m
   }, [inventoryItems])
 
@@ -122,17 +140,17 @@ export default function RecipesPage() {
       const rec = recipeMap[dish.id]
       const ingredients = rec?.ingredients || []
       const cost = ingredients.reduce((s, ing) => {
-        const inv = ing.inventoryItem || invById.get(ing.inventoryItemId)
+        const inv = invById.get(ing.key)
         return s + Number(inv?.costPerUnit || 0) * Number(ing.quantityRequired || 0)
       }, 0)
       const price = Number(dish.price || 0)
       const profit = Math.max(0, price - cost)
       const marginPct = price > 0 ? Math.round((profit / price) * 100) : 0
       const hasMissingStock = ingredients.some((ing) => {
-        const inv = ing.inventoryItem || invById.get(ing.inventoryItemId)
+        const inv = invById.get(ing.key)
         return !inv || inv.currentStock <= 0
       })
-      const catName = dish.category?.name || 'Menu Items'
+      const catName = categoryList.find((c) => c.id === dish.categoryId)?.name || 'Menu Items'
       return {
         dish,
         catName,
@@ -144,7 +162,7 @@ export default function RecipesPage() {
         hasMissingStock,
       }
     })
-  }, [menuItems, recipeMap, invById])
+  }, [menuItems, recipeMap, invById, categoryList])
 
   const categories = useMemo(
     () => Array.from(new Set(dishStats.map((d) => d.catName))),
@@ -191,13 +209,7 @@ export default function RecipesPage() {
       const res = await apiClient.get(`/recipes/menu-item/${dish.id}`)
       const rec = res.data
       if (rec) {
-        setBomRows(
-          (rec.ingredients || []).map((ing: any) => ({
-            inventoryItemId: ing.inventoryItemId || ing.inventoryItem?.id,
-            quantityRequired: Number(ing.quantityRequired ?? ing.quantity ?? 0),
-            inventoryItem: ing.inventoryItem,
-          }))
-        )
+        setBomRows(toBomRows(rec.ingredients))
         setInstructions(rec.instructions || '')
       } else {
         setBomRows([])
@@ -211,9 +223,13 @@ export default function RecipesPage() {
 
   const handleAddBomIngredient = () => {
     if (!addInvId) return
-    const qty = Math.max(0.01, Number(addInvQty || 1))
+    const qty = Number(addInvQty)
+    if (!(qty >= 0.001)) {
+      toast.error('Enter a quantity greater than 0')
+      return
+    }
     setBomRows((prev) => {
-      const existing = prev.findIndex((r) => r.inventoryItemId === addInvId)
+      const existing = prev.findIndex((r) => r.key === addInvId)
       if (existing >= 0) {
         const next = [...prev]
         next[existing] = {
@@ -225,9 +241,8 @@ export default function RecipesPage() {
       return [
         ...prev,
         {
-          inventoryItemId: addInvId,
+          key: addInvId,
           quantityRequired: qty,
-          inventoryItem: invById.get(addInvId),
         },
       ]
     })
@@ -235,15 +250,22 @@ export default function RecipesPage() {
 
   const handleSaveBom = async () => {
     if (!editingDish) return
+    if (bomRows.some((r) => !(Number(r.quantityRequired) >= 0.001))) {
+      toast.error('Every ingredient needs a quantity greater than 0')
+      return
+    }
     setSavingBom(true)
     try {
       await apiClient.post('/recipes', {
         menuItemId: editingDish.id,
         instructions,
-        ingredients: bomRows.map((r) => ({
-          inventoryItemId: r.inventoryItemId,
-          quantity: Number(r.quantityRequired),
-        })),
+        ingredients: bomRows.map((r) => {
+          const stock = invById.get(r.key)
+          return {
+            ...(stock && !stock.ingredientId ? { inventoryItemId: r.key } : { ingredientId: r.key }),
+            quantity: Number(r.quantityRequired),
+          }
+        }),
       })
       toast.success(`Recipe saved for ${editingDish.name}`)
       setEditingDish(null)
@@ -255,29 +277,22 @@ export default function RecipesPage() {
     }
   }
 
+  const categoryIdFor = async (name: string, known: Category[]) => {
+    const match = findByName(known, name)
+    if (match) return match.id
+    const { data } = await apiClient.post('/categories', {
+      restaurantId: user?.restaurantId,
+      name: name.trim(),
+    })
+    known.push(data)
+    return data.id as string
+  }
+
   const handleCreateDish = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newDishName.trim() || !user?.restaurantId) return
     try {
-      let categoryId: string | undefined
-      const catMatch = menuItems.find(
-        (m) => m.category?.name?.toLowerCase() === newDishCat.trim().toLowerCase()
-      )?.category?.id
-      if (catMatch) {
-        categoryId = catMatch
-      } else {
-        const catRes = await apiClient.post('/categories', {
-          restaurantId: user.restaurantId,
-          name: newDishCat.trim() || 'Main Course',
-        })
-        categoryId = catRes.data?.id
-      }
-
-      if (!categoryId) {
-        toast.error('Could not resolve category')
-        return
-      }
-
+      const categoryId = await categoryIdFor(newDishCat.trim() || 'Main Course', [...categoryList])
       const menuRes = await apiClient.post('/menu', {
         restaurantId: user.restaurantId,
         categoryId,
@@ -320,25 +335,41 @@ export default function RecipesPage() {
       const wb = XLSX.read(buf)
       const ws = wb.Sheets[wb.SheetNames[0]]
       const rows = XLSX.utils.sheet_to_json<Record<string, any>>(ws)
-      const payload = rows.map((r) => ({
-        name: r.Dish || r.Name || r.name,
-        categoryName: r.Category || r.category || 'General',
-        price: Number(r.Price ?? r.price ?? 0),
-      }))
-      await apiClient.patch('/menu/bulk', payload, {
-        params: { restaurantId: user.restaurantId },
-      })
-      toast.success(`Imported ${payload.length} menu items`)
-      loadData()
+      const plan = planMenuImport(rows, menuItems, categoryList)
+      const known = [...categoryList]
+      const updates = []
+      for (const { id, price, category } of plan.updates) {
+        const data = {
+          ...(price !== undefined ? { price } : {}),
+          ...(category ? { categoryId: await categoryIdFor(category, known) } : {}),
+        }
+        if (Object.keys(data).length > 0) updates.push({ id, data })
+      }
+      if (updates.length > 0) {
+        await apiClient.patch('/menu/bulk', updates, {
+          params: { restaurantId: user.restaurantId },
+        })
+      }
+      for (const { name, price, category } of plan.creates) {
+        await apiClient.post('/menu', {
+          restaurantId: user.restaurantId,
+          categoryId: await categoryIdFor(category, known),
+          name,
+          price,
+          is_available: true,
+        })
+      }
+      toast.success(`Imported ${rows.length} dishes (${plan.creates.length} new)`)
     } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Bulk menu import failed')
+      toast.error(err.response?.data?.message || err.message || 'Bulk menu import failed')
     } finally {
+      loadData()
       e.target.value = ''
     }
   }
 
   const modalCost = bomRows.reduce((s, r) => {
-    const inv = r.inventoryItem || invById.get(r.inventoryItemId)
+    const inv = invById.get(r.key)
     return s + Number(inv?.costPerUnit || 0) * Number(r.quantityRequired || 0)
   }, 0)
   const modalPrice = Number(editingDish?.price || 0)
@@ -536,14 +567,14 @@ export default function RecipesPage() {
                 </div>
               ) : (
                 bomRows.map((row, idx) => {
-                  const inv = row.inventoryItem || invById.get(row.inventoryItemId)
+                  const inv = invById.get(row.key)
                   const lineCost = Number(inv?.costPerUnit || 0) * Number(row.quantityRequired || 0)
                   return (
-                    <div key={row.inventoryItemId + idx} className="bomr">
+                    <div key={row.key} className="bomr">
                       <div className="bn">
-                        <b>{inv?.name || 'Ingredient'}</b>
+                        <b>{inv?.name || row.name || 'Ingredient'}</b>
                         <small style={{ color: 'var(--mu)' }}>
-                          ₹{inv?.costPerUnit || 0} / {inv?.unit || 'unit'}
+                          ₹{inv?.costPerUnit || 0} / {inv?.unit || row.unit || 'unit'}
                         </small>
                       </div>
                       <div className="bqt">
@@ -559,7 +590,7 @@ export default function RecipesPage() {
                             )
                           }}
                         />
-                        <span>{inv?.unit || ''}</span>
+                        <span>{inv?.unit || row.unit || ''}</span>
                       </div>
                       <div className="bc">₹{lineCost.toFixed(1)}</div>
                       <button
@@ -580,7 +611,7 @@ export default function RecipesPage() {
               <div className="addr">
                 <select value={addInvId} onChange={(e) => setAddInvId(e.target.value)}>
                   {inventoryItems.map((i) => (
-                    <option key={i.id} value={i.id}>
+                    <option key={i.id} value={stockKey(i)}>
                       {i.name} ({i.unit}) · ₹{i.costPerUnit}
                     </option>
                   ))}

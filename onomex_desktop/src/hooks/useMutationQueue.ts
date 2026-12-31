@@ -38,6 +38,24 @@ function writeStoredQueue(next: QueuedMutation[]) {
   listeners.forEach((fn) => fn())
 }
 
+// Signed out, timed out or rate limited: the action itself is still fine
+const RETRYABLE = [401, 408, 425, 429]
+const RETRY_MS = 30_000
+
+/** Later offline changes to the same order were made on top of this one. */
+function carryVersion(done: QueuedMutation, version?: number) {
+  if (version === undefined) return
+  writeStoredQueue(
+    readStoredQueue().map((q) =>
+      q.type === 'UPDATE_STATUS' &&
+      q.payload.orderId === done.payload.orderId &&
+      q.version === done.version
+        ? { ...q, version }
+        : q
+    )
+  )
+}
+
 export function useMutationQueue(onSyncSuccess?: () => void) {
   const [queue, setQueue] = useState<QueuedMutation[]>(readStoredQueue)
   const [conflicts, setConflicts] = useState<ConflictRecord[]>([])
@@ -87,27 +105,29 @@ export function useMutationQueue(onSyncSuccess?: () => void) {
   const drain = useCallback(async (cb?: () => void) => {
     if (!navigator.onLine || isDraining) return
 
-    const currentQueue = readStoredQueue()
-    if (currentQueue.length === 0) return
+    if (readStoredQueue().length === 0) return
 
     isDraining = true
     const newConflicts: ConflictRecord[] = []
     let successCount = 0
+    const remove = (id: string) => writeStoredQueue(readStoredQueue().filter((q) => q.id !== id))
 
-    for (const m of currentQueue) {
+    // Read the head again each time: a success can update the versions behind it
+    for (let m = readStoredQueue()[0]; m; m = readStoredQueue()[0]) {
       try {
         if (m.type === 'UPDATE_STATUS') {
-          await apiClient.patch(`/orders/${m.payload.orderId}/status`, {
+          const { data } = await apiClient.patch(`/orders/${m.payload.orderId}/status`, {
             status: m.payload.status,
             version: m.version,
           })
+          carryVersion(m, data?.version)
         } else if (m.type === 'MARK_PAID_BULK') {
           await apiClient.patch('/orders/mark-paid-bulk', {
             orderIds: m.payload.orderIds,
           })
         }
 
-        writeStoredQueue(readStoredQueue().filter((q) => q.id !== m.id))
+        remove(m.id)
         successCount++
       } catch (e: any) {
         const status = e.response?.status
@@ -122,9 +142,9 @@ export function useMutationQueue(onSyncSuccess?: () => void) {
             message: msg,
             timestamp: Date.now(),
           })
-          writeStoredQueue(readStoredQueue().filter((q) => q.id !== m.id))
-        } else if (status >= 400 && status < 500) {
-          writeStoredQueue(readStoredQueue().filter((q) => q.id !== m.id))
+          remove(m.id)
+        } else if (status >= 400 && status < 500 && !RETRYABLE.includes(status)) {
+          remove(m.id)
           toast.error(e.response?.data?.message || `Queued action rejected (${status})`)
         } else {
           break
@@ -147,9 +167,10 @@ export function useMutationQueue(onSyncSuccess?: () => void) {
   }, [])
 
   useEffect(() => {
-    if (isOnline && queue.length > 0) {
-      drain(onSyncSuccess)
-    }
+    if (!isOnline || queue.length === 0) return
+    drain(onSyncSuccess)
+    const retry = setInterval(() => drain(onSyncSuccess), RETRY_MS)
+    return () => clearInterval(retry)
   }, [isOnline, drain, queue.length, onSyncSuccess])
 
   const dismissConflict = useCallback((id: string) => {

@@ -24,6 +24,12 @@ function matchesValue(value: any, cond: any): boolean {
         return !arg.includes(value);
       case 'lt':
         return value < arg;
+      case 'lte':
+        return value <= arg;
+      case 'gte':
+        return value >= arg;
+      case 'not':
+        return !matchesValue(value, arg);
       case 'endsWith':
         return Boolean(text(value)?.endsWith(text(arg)));
       case 'is':

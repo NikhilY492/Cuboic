@@ -14,6 +14,11 @@ import { Permission } from '@onomex/shared';
 import { InventoryService } from './inventory.service';
 import { InventoryForecastService } from './inventory-forecast.service';
 import { CreateInventoryItemDto } from './dto/create-inventory-item.dto';
+import {
+  BulkInventoryUpdateDto,
+  UpdateInventoryItemDto,
+} from './dto/update-inventory-item.dto';
+import { bulkBody } from '../common/pipes/bulk-body.pipe';
 import { StockInDto, StockAdjustDto } from './dto/stock-operations.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -75,7 +80,8 @@ export class InventoryController {
     @Query('outletId') outletId: string,
     @Query('historyDays') historyDays?: string,
   ) {
-    const resolvedOutlet = resolveEffectiveOutletId(req.user, outletId) ?? outletId;
+    const resolvedOutlet =
+      resolveEffectiveOutletId(req.user, outletId) ?? outletId;
     await this.assertOutletOwnership(req, resolvedOutlet);
     const days = historyDays ? parseInt(historyDays, 10) : 60;
     return this.inventoryForecastService.getForecast(resolvedOutlet, days);
@@ -91,14 +97,16 @@ export class InventoryController {
 
   @Get('items')
   async findAll(@Req() req: any, @Query('outletId') outletId: string) {
-    const resolvedOutlet = resolveEffectiveOutletId(req.user, outletId) ?? outletId;
+    const resolvedOutlet =
+      resolveEffectiveOutletId(req.user, outletId) ?? outletId;
     await this.assertOutletOwnership(req, resolvedOutlet);
     return this.inventoryService.findAll(resolvedOutlet);
   }
 
   @Get('items/low-stock')
   async findLowStock(@Req() req: any, @Query('outletId') outletId: string) {
-    const resolvedOutlet = resolveEffectiveOutletId(req.user, outletId) ?? outletId;
+    const resolvedOutlet =
+      resolveEffectiveOutletId(req.user, outletId) ?? outletId;
     await this.assertOutletOwnership(req, resolvedOutlet);
     return this.inventoryService.findLowStock(resolvedOutlet);
   }
@@ -116,9 +124,10 @@ export class InventoryController {
   async bulkUpdate(
     @Req() req: any,
     @Query('outletId') outletId: string,
-    @Body() body: Array<{ id: string; data: Partial<CreateInventoryItemDto> }>,
+    @Body(bulkBody(BulkInventoryUpdateDto)) body: BulkInventoryUpdateDto[],
   ) {
-    const resolvedOutlet = resolveEffectiveOutletId(req.user, outletId) ?? outletId;
+    const resolvedOutlet =
+      resolveEffectiveOutletId(req.user, outletId) ?? outletId;
     await this.assertOutletOwnership(req, resolvedOutlet);
     return this.inventoryService.bulkUpdate(resolvedOutlet, body);
   }
@@ -128,7 +137,7 @@ export class InventoryController {
   async update(
     @Req() req: any,
     @Param('id') id: string,
-    @Body() body: Partial<CreateInventoryItemDto>,
+    @Body() body: UpdateInventoryItemDto,
   ) {
     const item = await this.inventoryService.findOne(id);
     assertTenantAccess(req.user, item.outlet.restaurantId);

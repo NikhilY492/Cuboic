@@ -2,11 +2,16 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { SocketEvents } from '@onomex/shared';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../events/events.gateway';
 import { CreateInventoryItemDto } from './dto/create-inventory-item.dto';
+import {
+  BulkInventoryUpdateDto,
+  UpdateInventoryItemDto,
+} from './dto/update-inventory-item.dto';
 import { StockInDto, StockAdjustDto } from './dto/stock-operations.dto';
 
 @Injectable()
@@ -40,7 +45,10 @@ export class InventoryService {
   ) {
     return this.prisma.ingredient.upsert({
       where: { restaurantId_name: { restaurantId, name: data.name } },
-      update: { unit: data.unit, ...(data.category ? { category: data.category } : {}) },
+      update: {
+        unit: data.unit,
+        ...(data.category ? { category: data.category } : {}),
+      },
       create: {
         restaurantId,
         name: data.name,
@@ -102,7 +110,7 @@ export class InventoryService {
     return item;
   }
 
-  async update(id: string, data: Partial<CreateInventoryItemDto>) {
+  async update(id: string, data: UpdateInventoryItemDto) {
     const item = await this.prisma.inventoryItem.findUnique({ where: { id } });
     if (!item) throw new NotFoundException('Inventory item not found');
     return this.prisma.inventoryItem.update({ where: { id }, data });
@@ -111,13 +119,18 @@ export class InventoryService {
   async remove(id: string) {
     const item = await this.prisma.inventoryItem.findUnique({ where: { id } });
     if (!item) throw new NotFoundException('Inventory item not found');
+    const history = await this.prisma.stockTransaction.count({
+      where: { inventoryItemId: id },
+    });
+    if (history > 0) {
+      throw new ConflictException(
+        `"${item.name}" has stock history and cannot be deleted. Set its stock to 0 instead.`,
+      );
+    }
     return this.prisma.inventoryItem.delete({ where: { id } });
   }
 
-  async bulkUpdate(
-    outletId: string,
-    updates: Array<{ id: string; data: Partial<CreateInventoryItemDto> }>,
-  ) {
+  async bulkUpdate(outletId: string, updates: BulkInventoryUpdateDto[]) {
     const outlet = await this.getOutletContext(outletId);
     const results = await this.prisma.$transaction(
       updates.map((u) =>
@@ -145,23 +158,12 @@ export class InventoryService {
     });
     if (!item) throw new NotFoundException('Inventory item not found');
 
-    const newStock = item.currentStock + dto.quantity;
-    let newCost = item.costPerUnit;
-    if (dto.costPerUnit !== undefined && dto.costPerUnit > 0) {
-      const totalExistingValue = item.currentStock * item.costPerUnit;
-      const incomingValue = dto.quantity * dto.costPerUnit;
-      newCost =
-        newStock > 0
-          ? (totalExistingValue + incomingValue) / newStock
-          : dto.costPerUnit;
-    }
-
-    const [updated] = await this.prisma.$transaction([
-      this.prisma.inventoryItem.update({
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const stocked = await tx.inventoryItem.update({
         where: { id },
-        data: { currentStock: newStock, costPerUnit: newCost },
-      }),
-      this.prisma.stockTransaction.create({
+        data: { currentStock: { increment: dto.quantity } },
+      });
+      await tx.stockTransaction.create({
         data: {
           inventoryItemId: id,
           outletId: item.outletId,
@@ -171,8 +173,15 @@ export class InventoryService {
           referenceId: dto.referenceId,
           notes: dto.notes,
         },
-      }),
-    ]);
+      });
+      if (!dto.costPerUnit) return stocked;
+
+      const before = Math.max(0, stocked.currentStock - dto.quantity);
+      const costPerUnit =
+        (before * stocked.costPerUnit + dto.quantity * dto.costPerUnit) /
+        (before + dto.quantity);
+      return tx.inventoryItem.update({ where: { id }, data: { costPerUnit } });
+    });
 
     this.eventsGateway.emitToRestaurant(
       item.outlet.restaurantId,
@@ -184,29 +193,53 @@ export class InventoryService {
   }
 
   async adjust(id: string, dto: StockAdjustDto) {
+    if (dto.countedStock !== undefined && dto.type !== 'Correction') {
+      throw new BadRequestException(
+        'countedStock can only be used with a Correction',
+      );
+    }
     const item = await this.prisma.inventoryItem.findUnique({
       where: { id },
       include: { outlet: { select: { id: true, restaurantId: true } } },
     });
     if (!item) throw new NotFoundException('Inventory item not found');
 
-    const newStock = Math.max(0, item.currentStock - dto.quantity);
-
-    const [updated] = await this.prisma.$transaction([
-      this.prisma.inventoryItem.update({
+    const updated = await this.prisma.$transaction(async (tx) => {
+      let change = -(dto.quantity ?? 0);
+      let notes = dto.notes;
+      if (dto.countedStock !== undefined) {
+        const live = await tx.inventoryItem.findUniqueOrThrow({
+          where: { id },
+        });
+        change = dto.countedStock - live.currentStock;
+        notes = [
+          `Stock count: ${live.currentStock} → ${dto.countedStock}`,
+          notes,
+        ]
+          .filter(Boolean)
+          .join('. ');
+      }
+      let adjusted = await tx.inventoryItem.update({
         where: { id },
-        data: { currentStock: newStock },
-      }),
-      this.prisma.stockTransaction.create({
+        data: { currentStock: { increment: change } },
+      });
+      if (adjusted.currentStock < 0) {
+        adjusted = await tx.inventoryItem.update({
+          where: { id },
+          data: { currentStock: 0 },
+        });
+      }
+      await tx.stockTransaction.create({
         data: {
           inventoryItemId: id,
           outletId: item.outletId,
           type: dto.type,
-          quantity: dto.quantity,
-          notes: dto.notes,
+          quantity: Math.abs(change),
+          notes,
         },
-      }),
-    ]);
+      });
+      return adjusted;
+    });
 
     this.eventsGateway.emitToRestaurant(
       item.outlet.restaurantId,

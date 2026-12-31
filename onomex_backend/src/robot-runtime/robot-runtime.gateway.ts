@@ -12,7 +12,12 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
 import { RobotMode } from '@prisma/client';
 import { Server, Socket } from 'socket.io';
-import { Permission, SocketEvents, SocketRooms, UserRole } from '@onomex/shared';
+import {
+  Permission,
+  SocketEvents,
+  SocketRooms,
+  UserRole,
+} from '@onomex/shared';
 import { RobotRuntimeService } from './robot-runtime.service';
 import { RobotsService } from '../robots/robots.service';
 import { TelemetryService } from '../telemetry/telemetry.service';
@@ -21,6 +26,7 @@ import { OrdersService } from '../orders/orders.service';
 import { EventsGateway } from '../events/events.gateway';
 import { AuthService } from '../auth/auth.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { UsersService } from '../users/users.service';
 
 interface OperatorSession {
   sub: string;
@@ -63,6 +69,7 @@ export class RobotRuntimeGateway
     private readonly authService: AuthService,
     private readonly jwtService: JwtService,
     private readonly prisma: PrismaService,
+    private readonly usersService: UsersService,
   ) {}
 
   handleConnection(client: Socket) {
@@ -227,7 +234,9 @@ export class RobotRuntimeGateway
 
   @OnEvent('delivery.started')
   async handleDeliveryStartedEvent(delivery: any) {
-    const robot = await this.robotsService.findOne(delivery.robotId).catch(() => null);
+    const robot = await this.robotsService
+      .findOne(delivery.robotId)
+      .catch(() => null);
     if (robot) this.emitRobotUpdated(robot);
 
     const runtimeRobot = this.runtimeService.getRobot(delivery.robotId);
@@ -245,7 +254,9 @@ export class RobotRuntimeGateway
     const { delivery, reason } = payload;
     if (!delivery?.robotId) return;
 
-    const robot = await this.robotsService.findOne(delivery.robotId).catch(() => null);
+    const robot = await this.robotsService
+      .findOne(delivery.robotId)
+      .catch(() => null);
     if (robot) this.emitRobotUpdated(robot);
 
     const runtimeRobot = this.runtimeService.getRobot(delivery.robotId);
@@ -312,7 +323,9 @@ export class RobotRuntimeGateway
 
     client.emit('robot_connected', connectPayload);
     this.emitRobotUpdated(updated);
-    this.logger.log(`Robot ${updated.name} (${robotId}) authenticated & online`);
+    this.logger.log(
+      `Robot ${updated.name} (${robotId}) authenticated & online`,
+    );
     return { ok: true, ...connectPayload };
   }
 
@@ -587,8 +600,7 @@ export class RobotRuntimeGateway
           }>)
         : [];
 
-      let stopIndex =
-        typeof data?.stopIndex === 'number' ? data.stopIndex : -1;
+      let stopIndex = typeof data?.stopIndex === 'number' ? data.stopIndex : -1;
       if (stopIndex < 0 && data?.orderId) {
         stopIndex = stops.findIndex((s) => s.orderId === data.orderId);
       }
@@ -724,7 +736,7 @@ export class RobotRuntimeGateway
   }
 
   @SubscribeMessage('operator_auth')
-  handleOperatorTokenAuth(
+  async handleOperatorTokenAuth(
     @MessageBody() data: { token?: string },
     @ConnectedSocket() client: Socket,
   ) {
@@ -735,6 +747,11 @@ export class RobotRuntimeGateway
     }
     try {
       const decoded = this.jwtService.verify(data.token);
+      if (!(await this.usersService.isActive(decoded.sub))) {
+        const fail = { success: false, reason: 'Account is deactivated' };
+        client.emit('login_response', fail);
+        return fail;
+      }
       const session: OperatorSession = {
         sub: decoded.sub,
         userId: decoded.userId,

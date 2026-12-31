@@ -15,6 +15,7 @@ import { Permission } from '@onomex/shared';
 import { OrdersService } from './orders.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
+import { UpdateOrderItemsDto } from './dto/update-order-items.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -82,11 +83,7 @@ export class OrdersController {
     @Query('tableId') tableId: string,
     @Query('outletId') outletId?: string,
   ) {
-    return this.ordersService.getOrCreateSession(
-      restaurantId,
-      tableId,
-      outletId,
-    );
+    return this.ordersService.checkSession(restaurantId, tableId, outletId);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -163,11 +160,11 @@ export class OrdersController {
     const existing = await this.ordersService.findOne(id);
     if (!existing) throw new NotFoundException('Order not found');
     assertTenantAccess(req.user, existing.restaurantId);
-    return this.ordersService.updateStatus(id, dto);
+    return this.ordersService.updateStatus(id, dto, req.user.sub);
   }
 
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('Staff', 'Owner', 'Admin', 'Manager')
+  /** Guests who hold the order id may move their own order, as with cancel. */
+  @UseGuards(OptionalJwtAuthGuard)
   @Patch(':id/table')
   async updateTable(
     @Req() req: any,
@@ -176,8 +173,13 @@ export class OrdersController {
   ) {
     const existing = await this.ordersService.findOne(id);
     if (!existing) throw new NotFoundException('Order not found');
-    assertTenantAccess(req.user, existing.restaurantId);
-    return this.ordersService.updateTable(id, tableId);
+    if (req.user) {
+      assertTenantAccess(req.user, existing.restaurantId);
+      return this.ordersService.updateTable(id, tableId);
+    }
+    return toGuestOrder(
+      await this.ordersService.updateTable(id, tableId, true),
+    );
   }
 
   @UseGuards(OptionalJwtAuthGuard)
@@ -206,9 +208,7 @@ export class OrdersController {
   @Patch(':id/items')
   async updateItems(
     @Param('id') id: string,
-    @Body('items') items: Array<{ itemId: string; quantity: number }>,
-    @Body('notes') notes: string | undefined,
-    @Body('version') version: number | undefined,
+    @Body() dto: UpdateOrderItemsDto,
     @Req() req: any,
   ) {
     const existing = await this.ordersService.findOne(id);
@@ -216,10 +216,10 @@ export class OrdersController {
     assertTenantAccess(req.user, existing.restaurantId);
     return this.ordersService.updateItems(
       id,
-      items,
+      dto.items,
       req.user.sub,
-      notes,
-      version,
+      dto.notes,
+      dto.version,
     );
   }
 
@@ -260,7 +260,12 @@ export class OrdersController {
     const existing = await this.ordersService.findOne(id);
     if (!existing) throw new NotFoundException('Order not found');
     assertTenantAccess(req.user, existing.restaurantId);
-    return this.ordersService.markAsPaid(id, req.user.sub, method, transactionId);
+    return this.ordersService.markAsPaid(
+      id,
+      req.user.sub,
+      method,
+      transactionId,
+    );
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

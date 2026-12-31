@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
+import { Permission } from '@onomex/shared'
 import { apiClient } from '../api/apiClient'
 import { useAuth } from '../contexts/AuthContext'
 import { printKOT, type Order as PrintableOrder } from '../utils/printKOT'
+import { taxRateFrom } from '../utils/gst'
+import { forOutlet } from '../utils/menu'
 import { PosIcon } from '../components/PosIcons'
 
 interface Category {
@@ -41,7 +44,7 @@ interface CartItem {
 }
 
 type OrderMode = 'DineIn' | 'Takeaway' | 'Delivery'
-type PayMethod = 'Cash' | 'Card' | 'UPI'
+type PayMethod = 'Cash' | 'Card' | 'UPI' | 'Later'
 
 function guessDishEmoji(name: string): string {
   const n = name.toLowerCase()
@@ -75,7 +78,13 @@ export default function POSPage() {
   const [activeCat, setActiveCat] = useState<string>('ALL')
   const [search, setSearch] = useState('')
   const [cart, setCart] = useState<CartItem[]>([])
-  const [payMethod, setPayMethod] = useState<PayMethod>('Cash')
+  const canSettle =
+    user?.role === 'Admin' ||
+    user?.role === 'Owner' ||
+    Boolean(user?.permissions?.includes(Permission.SettlePayments))
+  const [chosenMethod, setPayMethod] = useState<PayMethod>('Cash')
+  const payMethod: PayMethod = canSettle ? chosenMethod : 'Later'
+  const [taxRate, setTaxRate] = useState(0)
   const [submitting, setSubmitting] = useState(false)
 
   const [autoPrint, setAutoPrint] = useState(() => localStorage.getItem('onomex_auto_print_enabled') !== 'false')
@@ -94,16 +103,22 @@ export default function POSPage() {
       }
       setLoading(true)
       try {
-        const [menuRes, catRes, tblRes] = await Promise.allSettled([
-          apiClient.get(`/menu/admin?restaurantId=${rId}`),
+        const [menuRes, catRes, tblRes, setRes] = await Promise.allSettled([
+          apiClient.get(
+            `/menu/admin?restaurantId=${rId}${user?.outletId ? `&outletId=${user.outletId}` : ''}`
+          ),
           apiClient.get(`/categories?restaurantId=${rId}`),
           apiClient.get(`/restaurants/${rId}/tables`),
+          apiClient.get(`/settings/restaurant/${rId}`),
         ])
-        if (menuRes.status === 'fulfilled') setMenu(menuRes.value.data || [])
+        if (menuRes.status === 'fulfilled') setMenu((menuRes.value.data || []).map(forOutlet))
+        if (setRes.status === 'fulfilled') setTaxRate(taxRateFrom(setRes.value.data?.settings))
         if (catRes.status === 'fulfilled') setCategories(catRes.value.data || [])
         if (tblRes.status === 'fulfilled') {
           const tblList: RestaurantTable[] = (tblRes.value.data || []).filter(
-            (t: RestaurantTable) => t.is_active ?? true
+            (t: RestaurantTable) =>
+              (t.is_active ?? true) &&
+              String(t.table_number ?? t.tableNumber ?? '').toLowerCase() !== 'takeaway'
           )
           setTables(tblList)
           const paramTableId = searchParams.get('tableId')
@@ -133,7 +148,7 @@ export default function POSPage() {
         })
         .catch(() => {})
     }
-  }, [user?.restaurantId])
+  }, [user?.restaurantId, user?.outletId])
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -207,6 +222,10 @@ export default function POSPage() {
   const totalItems = cart.reduce((s, c) => s + c.quantity, 0)
   const subtotal = cart.reduce((s, c) => s + c.price * c.quantity, 0)
 
+  // Same rounding as the server, which has the final say
+  const tax = Number(((subtotal * taxRate) / 100).toFixed(2))
+  const total = subtotal + tax
+
   const activeTable = tables.find((t) => t.id === selectedTableId)
 
   const handleCheckout = async () => {
@@ -217,57 +236,37 @@ export default function POSPage() {
     }
     setSubmitting(true)
     try {
-      let tableId = selectedTableId
-      if (orderType !== 'DineIn') {
-        const takeawayTable = tables.find((t) => {
-          const num = String(t.table_number ?? t.tableNumber ?? '').toLowerCase()
-          return num === 'takeaway' || num === 'delivery'
-        })
-        tableId = takeawayTable?.id ?? tables[0]?.id ?? ''
-      }
-
       const payload = {
         restaurantId: user?.restaurantId,
-        outletId: user?.outletId,
-        tableId,
+        outletId: user?.outletId || undefined,
         customerSessionId: `pos-${Date.now()}`,
-        orderType,
+        // The server knows two order types; a delivery is a takeaway with a note
+        ...(orderType === 'DineIn'
+          ? { orderType, tableId: selectedTableId }
+          : { orderType: 'Takeaway' }),
+        ...(orderType === 'Delivery' ? { notes: 'Delivery' } : {}),
         items: cart.map((c) => ({ itemId: c.itemId, quantity: c.quantity })),
-        paymentStatus: 'Paid',
+        ...(payMethod === 'Later'
+          ? {}
+          : { paymentStatus: 'Paid', paymentMethod: payMethod }),
       }
 
       const res = await apiClient.post('/orders', payload)
-      const created = res.data || {}
 
       if (autoPrint && selectedPrinter) {
-        const printableOrder: PrintableOrder = {
-          id: created.id || `POS-${Date.now().toString().slice(-4)}`,
-          createdAt: created.createdAt || new Date().toISOString(),
-          orderType,
-          subtotal,
-          tax: 0,
-          total: subtotal,
-          status: 'Pending',
-          table: activeTable
-            ? {
-                id: activeTable.id,
-                table_number: String(activeTable.table_number ?? activeTable.tableNumber ?? ''),
-              }
-            : null,
-          items: cart.map((c) => ({
-            name: c.name,
-            quantity: c.quantity,
-            unitPrice: c.price,
-          })),
-        }
         try {
-          await printKOT(printableOrder, selectedPrinter)
+          await printKOT(res.data as PrintableOrder, selectedPrinter)
+          // Otherwise it prints again when the kitchen marks it Preparing
+          await apiClient
+            .patch(`/printers/order/${res.data.id}/mark-printed`, { printType: 'KOT' })
+            .catch(() => {})
         } catch (printErr) {
           console.error('KOT print error:', printErr)
+          toast.error('Order saved, but the KOT did not print')
         }
       }
 
-      toast.success('Order placed & KOT sent')
+      toast.success('Order placed')
       setCart([])
       setBillOpen(false)
     } catch (err: any) {
@@ -540,6 +539,7 @@ export default function POSPage() {
             <button
               type="button"
               className={payMethod === 'Cash' ? 'on' : ''}
+              disabled={!canSettle}
               onClick={() => setPayMethod('Cash')}
             >
               <PosIcon name="cash" size={20} />
@@ -551,6 +551,7 @@ export default function POSPage() {
             <button
               type="button"
               className={payMethod === 'Card' ? 'on' : ''}
+              disabled={!canSettle}
               onClick={() => setPayMethod('Card')}
             >
               <PosIcon name="card" size={20} />
@@ -562,6 +563,7 @@ export default function POSPage() {
             <button
               type="button"
               className={payMethod === 'UPI' ? 'on' : ''}
+              disabled={!canSettle}
               onClick={() => setPayMethod('UPI')}
             >
               <PosIcon name="upi" size={20} />
@@ -570,12 +572,26 @@ export default function POSPage() {
                 <em className="pw">QR / Scan</em>
               </span>
             </button>
+            <button
+              type="button"
+              className={payMethod === 'Later' ? 'on' : ''}
+              onClick={() => setPayMethod('Later')}
+            >
+              <PosIcon name="clock" size={20} />
+              <span>
+                Pay Later
+                <em className="pw">Open bill</em>
+              </span>
+            </button>
           </div>
 
           <div className="tot">
             <span>Total</span>
-            <span>₹{subtotal.toFixed(0)}</span>
+            <span>₹{total.toFixed(2)}</span>
           </div>
+          {tax > 0 && (
+            <small style={{ color: 'var(--mu)' }}>Includes ₹{tax.toFixed(2)} GST ({taxRate}%)</small>
+          )}
 
           <button
             type="button"
@@ -592,7 +608,7 @@ export default function POSPage() {
       <div className="bk" onClick={() => setBillOpen(false)} />
       <button type="button" className="cb" onClick={() => setBillOpen(true)}>
         <span>
-          {totalItems} item{totalItems === 1 ? '' : 's'} · ₹{subtotal.toFixed(0)}
+          {totalItems} item{totalItems === 1 ? '' : 's'} · ₹{total.toFixed(2)}
         </span>
         <span>View Bill</span>
       </button>

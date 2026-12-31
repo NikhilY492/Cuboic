@@ -4,7 +4,7 @@ import { Feather } from '@expo/vector-icons';
 import { useTheme } from '../../context/ThemeContext';
 import { Order, ordersApi } from '../../api/orders';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useMutationQueue } from '../../hooks/useMutationQueue';
+import { alertMutationFailure, useMutationQueue } from '../../hooks/useMutationQueue';
 
 interface EditOrderModalProps {
     visible: boolean;
@@ -59,6 +59,15 @@ export function EditOrderModal({ visible, order, restaurantId, onClose, onSaved 
         return cart.find(c => c.itemId === itemId)?.quantity || 0;
     };
 
+    const sendNow = (id: string, original: Order) => {
+        if (!isOnline) return;
+        drain(id).catch(err => {
+            if (err.message === 'NOT_SENT') return; // still queued
+            onSaved(original);
+            alertMutationFailure(err);
+        });
+    };
+
     const handleSave = async () => {
         if (!order) return;
         if (cart.length === 0) {
@@ -76,12 +85,9 @@ export function EditOrderModal({ visible, order, restaurantId, onClose, onSaved 
             notes,
         };
 
-        enqueue('UPDATE_ITEMS', payload, order.version);
+        const { id } = enqueue('UPDATE_ITEMS', payload, order.version);
         onSaved(optimisticOrder);
-        
-        if (isOnline) {
-            drain().catch(() => {});
-        }
+        sendNow(id, order);
         
         setSaving(false);
     };
@@ -96,12 +102,9 @@ export function EditOrderModal({ visible, order, restaurantId, onClose, onSaved 
                 onPress: async () => {
                     setSaving(true);
                     const optimisticOrder: Order = { ...order, status: 'Cancelled' as any };
-                    enqueue('UPDATE_STATUS', { orderId: order.id, status: 'Cancelled' }, order.version);
+                    const { id } = enqueue('UPDATE_STATUS', { orderId: order.id, status: 'Cancelled' }, order.version);
                     onSaved(optimisticOrder);
-                    
-                    if (isOnline) {
-                        drain().catch(() => {});
-                    }
+                    sendNow(id, order);
                     setSaving(false);
                 }
             }

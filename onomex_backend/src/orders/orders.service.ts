@@ -11,18 +11,14 @@ import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../events/events.gateway';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
-import {
-  OrderStatus,
-  OrderType,
-  PaymentMethod,
-  Prisma,
-} from '@prisma/client';
+import { OrderStatus, OrderType, PaymentMethod, Prisma } from '@prisma/client';
 import { Permission, SocketEvents } from '@onomex/shared';
 import { InventoryConsumptionService } from '../inventory/inventory-consumption.service';
 import { AuditService } from '../audit/audit.service';
 import { UsersService } from '../users/users.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { resolveEffectivePermissions } from '../common/tenant';
+import { businessDayRange } from '../common/day-range';
 
 const PRE_PREP_STATUSES: OrderStatus[] = ['Pending', 'Confirmed'];
 // Paid and Refunded orders are financial records and must never be purged
@@ -32,8 +28,27 @@ const NO_MONEY_TAKEN: Prisma.OrderWhereInput = {
     { payment: { is: { status: { in: ['Pending', 'Failed'] } } } },
   ],
 };
+// How far an order has progressed; statuses may move sideways or forward only
+const STATUS_RANK: Record<string, number> = {
+  Pending: 0,
+  Confirmed: 1,
+  Preparing: 2,
+  Ready: 3,
+  Assigned: 3,
+  Delivered: 4,
+};
+const ORDER_INCLUDE = {
+  orderItems: true,
+  table: true,
+  payment: true,
+  customer: true,
+} satisfies Prisma.OrderInclude;
+const TAKEAWAY_TABLE = 'Takeaway';
 const FEE_THRESHOLD = 100;
 const FEE_AMOUNT = 5;
+
+const isNotFound = (err: unknown) =>
+  err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025';
 
 @Injectable()
 export class OrdersService {
@@ -76,21 +91,110 @@ export class OrdersService {
     });
     if (!existing) throw new NotFoundException('Order not found');
     if (incomingVersion !== undefined && incomingVersion < existing.version) {
-      throw new ConflictException({
-        error: 'STALE_VERSION',
-        currentVersion: existing.version,
-        updatedAt: existing.updatedAt,
-        updatedBy: 'Another user',
-      });
+      throw this.staleVersion(existing);
     }
     return existing;
+  }
+
+  private staleVersion(known: { version: number; updatedAt?: Date }) {
+    return new ConflictException({
+      error: 'STALE_VERSION',
+      message:
+        'This order was changed by someone else. Refresh it and try again.',
+      currentVersion: known.version,
+      updatedAt: known.updatedAt,
+      updatedBy: 'Another user',
+    });
+  }
+
+  /** Writes only if the order is still at the version the caller read. */
+  private async updateAtVersion(
+    tx: Prisma.TransactionClient,
+    known: { id: string; version: number; updatedAt?: Date },
+    data: Prisma.OrderUncheckedUpdateInput,
+  ) {
+    try {
+      return await tx.order.update({
+        where: { id: known.id, version: known.version },
+        data: { ...data, version: { increment: 1 } },
+        include: ORDER_INCLUDE,
+      });
+    } catch (err) {
+      if (isNotFound(err)) throw this.staleVersion(known);
+      throw err;
+    }
+  }
+
+  private async findUsableTable(restaurantId: string, tableId?: string) {
+    const table = tableId
+      ? await this.prisma.table.findFirst({
+          where: { id: tableId, restaurantId, is_active: true },
+        })
+      : null;
+    if (!table) throw new BadRequestException('Table not found or inactive');
+    return table;
+  }
+
+  /** Orders need a table row, so takeaway orders share one per restaurant. */
+  private async getTakeawayTable(restaurantId: string) {
+    return (
+      (await this.prisma.table.findFirst({
+        where: {
+          restaurantId,
+          table_number: { equals: TAKEAWAY_TABLE, mode: 'insensitive' },
+        },
+      })) ??
+      (await this.prisma.table.create({
+        data: { restaurantId, table_number: TAKEAWAY_TABLE },
+      }))
+    );
+  }
+
+  /** Prices items for an outlet; dishes in `alreadyOrdered` may have sold out since. */
+  private async priceItems(
+    restaurantId: string,
+    outletId: string | null,
+    items: Array<{ itemId: string; quantity: number }>,
+    alreadyOrdered: Set<string> = new Set(),
+  ) {
+    const quantities = new Map<string, number>();
+    for (const { itemId, quantity } of items) {
+      quantities.set(itemId, (quantities.get(itemId) ?? 0) + quantity);
+    }
+    const docs = await this.prisma.menuItem.findMany({
+      where: { id: { in: [...quantities.keys()] }, restaurantId },
+      include: outletId
+        ? { outletOverrides: { where: { outletId } } }
+        : undefined,
+    });
+    if (docs.length !== quantities.size) {
+      throw new BadRequestException('One or more menu items not found');
+    }
+
+    return [...quantities].map(([menuItemId, quantity]) => {
+      const doc: any = docs.find((d) => d.id === menuItemId)!;
+      const override = doc.outletOverrides?.[0];
+      const available = override?.isAvailable ?? doc.is_available;
+      if (!available && !alreadyOrdered.has(menuItemId)) {
+        throw new BadRequestException(
+          `Menu item "${doc.name}" is currently unavailable`,
+        );
+      }
+      return {
+        menuItemId: doc.id as string,
+        name: doc.name as string,
+        unitPrice: (override?.price ?? doc.price) as number,
+        quantity,
+      };
+    });
   }
 
   private async getTaxRatePercent(restaurantId: string): Promise<number> {
     const settings = await this.prisma.restaurantSettings.findUnique({
       where: { restaurantId },
     });
-    const paySettings = (settings?.paymentSettings as Record<string, any>) ?? {};
+    const paySettings =
+      (settings?.paymentSettings as Record<string, any>) ?? {};
     const ordSettings = (settings?.orderSettings as Record<string, any>) ?? {};
     const candidate =
       paySettings.taxRate ??
@@ -107,9 +211,7 @@ export class OrdersService {
     taxRatePercent: number,
   ) {
     const subtotal = parseFloat(
-      items
-        .reduce((sum, i) => sum + i.unitPrice * i.quantity, 0)
-        .toFixed(2),
+      items.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0).toFixed(2),
     );
     const tax = parseFloat(((subtotal * taxRatePercent) / 100).toFixed(2));
     const total = parseFloat((subtotal + tax).toFixed(2));
@@ -119,16 +221,17 @@ export class OrdersService {
   private async resolveOutletId(
     restaurantId: string,
     requestedOutletId?: string | null,
-    tableId?: string,
+    tableOutletId?: string | null,
   ): Promise<string | null> {
-    if (requestedOutletId) return requestedOutletId;
-    if (tableId) {
-      const table = await this.prisma.table.findUnique({
-        where: { id: tableId },
-        select: { outletId: true },
+    if (requestedOutletId) {
+      const outlet = await this.prisma.outlet.findFirst({
+        where: { id: requestedOutletId, restaurantId },
+        select: { id: true },
       });
-      if (table?.outletId) return table.outletId;
+      if (!outlet) throw new BadRequestException('Outlet not found');
+      return outlet.id;
     }
+    if (tableOutletId) return tableOutletId;
     const defaultOutlet = await this.prisma.outlet.findFirst({
       where: { restaurantId, is_active: true },
       orderBy: { createdAt: 'asc' },
@@ -180,6 +283,16 @@ export class OrdersService {
     if (!user) return false;
     const perms = resolveEffectivePermissions(user as any);
     return perms.includes(permission);
+  }
+
+  async checkSession(restaurantId: string, tableId: string, outletId?: string) {
+    const table = await this.findUsableTable(restaurantId, tableId);
+    return this.getOrCreateSession(
+      restaurantId,
+      table.id,
+      table.outletId ??
+        (await this.resolveOutletId(restaurantId, outletId, null)),
+    );
   }
 
   async getOrCreateSession(
@@ -284,60 +397,22 @@ export class OrdersService {
       throw new BadRequestException('Order must contain at least one item');
     }
 
+    const orderType: OrderType =
+      dto.orderType === 'Takeaway' ? 'Takeaway' : 'DineIn';
+    const table =
+      orderType === 'Takeaway'
+        ? await this.getTakeawayTable(dto.restaurantId)
+        : await this.findUsableTable(dto.restaurantId, dto.tableId);
     const resolvedOutletId = await this.resolveOutletId(
       dto.restaurantId,
       dto.outletId,
-      dto.tableId,
+      table.outletId,
     );
 
-    const uniqueItemIds = [...new Set(dto.items.map((i) => i.itemId))];
-    const itemDocs = await this.prisma.menuItem.findMany({
-      where: {
-        id: { in: uniqueItemIds },
-        restaurantId: dto.restaurantId,
-      },
-      include: resolvedOutletId
-        ? { outletOverrides: { where: { outletId: resolvedOutletId } } }
-        : undefined,
-    });
-
-    if (itemDocs.length !== uniqueItemIds.length) {
-      throw new BadRequestException('One or more menu items not found');
-    }
-
-    const mergedQuantities = new Map<string, number>();
-    for (const item of dto.items) {
-      mergedQuantities.set(
-        item.itemId,
-        (mergedQuantities.get(item.itemId) ?? 0) + item.quantity,
-      );
-    }
-
-    const orderItems = Array.from(mergedQuantities.entries()).map(
-      ([menuItemId, quantity]) => {
-        const doc: any = itemDocs.find((d) => d.id === menuItemId)!;
-        const override = doc.outletOverrides?.[0];
-        const available =
-          override?.isAvailable !== null && override?.isAvailable !== undefined
-            ? override.isAvailable
-            : doc.is_available;
-        if (!available) {
-          throw new BadRequestException(
-            `Menu item "${doc.name}" is currently unavailable`,
-          );
-        }
-        const unitPrice =
-          override?.price !== null && override?.price !== undefined
-            ? override.price
-            : doc.price;
-
-        return {
-          menuItemId: doc.id,
-          name: doc.name,
-          unitPrice,
-          quantity,
-        };
-      },
+    const orderItems = await this.priceItems(
+      dto.restaurantId,
+      resolvedOutletId,
+      dto.items,
     );
 
     const taxRate = await this.getTaxRatePercent(dto.restaurantId);
@@ -363,8 +438,6 @@ export class OrdersService {
       initialPaymentStatus = 'Paid';
     }
 
-    const orderType: OrderType =
-      dto.orderType === 'Takeaway' ? 'Takeaway' : 'DineIn';
     const paymentMethod: PaymentMethod =
       (dto.paymentMethod as PaymentMethod) ?? 'Cash';
 
@@ -374,7 +447,7 @@ export class OrdersService {
           ? null
           : await this.getOrCreateSession(
               dto.restaurantId,
-              dto.tableId,
+              table.id,
               resolvedOutletId,
               tx,
             );
@@ -383,7 +456,7 @@ export class OrdersService {
         data: {
           restaurantId: dto.restaurantId,
           outletId: resolvedOutletId,
-          tableId: dto.tableId,
+          tableId: table.id,
           sessionId: session?.id ?? null,
           customerId: dto.customerId ?? null,
           customer_session_id: dto.customerSessionId ?? null,
@@ -549,16 +622,17 @@ export class OrdersService {
   }
 
   async getSummary(restaurantId: string, outletId?: string) {
-    const start = new Date();
-    start.setHours(0, 0, 0, 0);
-    const end = new Date();
-    end.setHours(23, 59, 59, 999);
+    const { start, end } = await businessDayRange(
+      this.prisma,
+      restaurantId,
+      outletId,
+    );
 
     const todayOrders = await this.prisma.order.findMany({
       where: {
         restaurantId,
         ...(outletId ? { outletId } : {}),
-        createdAt: { gte: start, lte: end },
+        createdAt: { gte: start, lt: end },
       },
       select: { status: true },
     });
@@ -576,53 +650,38 @@ export class OrdersService {
     );
   }
 
-  async updateStatus(id: string, dto: UpdateOrderStatusDto) {
-    const existing = await this.checkVersion(id, dto.version);
+  async updateStatus(id: string, dto: UpdateOrderStatusDto, userId?: string) {
     const nextStatus = dto.status as OrderStatus;
+    // These two have extra bookkeeping of their own
+    if (nextStatus === 'Cancelled') {
+      return this.cancelOrder(id, userId, dto.version);
+    }
+    if (nextStatus === 'Delivered') {
+      return this.confirmDelivery(id, dto.version);
+    }
+
+    const existing = await this.checkVersion(id, dto.version);
+    if (existing.status === nextStatus) return this.serializeOrder(existing);
+    if (
+      existing.status === 'Cancelled' ||
+      STATUS_RANK[nextStatus] < STATUS_RANK[existing.status]
+    ) {
+      throw new BadRequestException(
+        `Order cannot go from ${existing.status} to ${nextStatus}`,
+      );
+    }
 
     const order = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.order.update({
-        where: { id },
-        data: { status: nextStatus, version: { increment: 1 } },
-        include: {
-          orderItems: true,
-          table: true,
-          payment: true,
-          customer: true,
-        },
+      const updated = await this.updateAtVersion(tx, existing, {
+        status: nextStatus,
       });
-
-      if (
-        existing.status !== 'Preparing' &&
-        nextStatus === 'Preparing' &&
-        existing.outletId
-      ) {
-        await this.inventoryConsumptionService.commitOrderInventory(id, tx);
-      }
-
-      if (existing.status !== 'Cancelled' && nextStatus === 'Cancelled') {
-        if (existing.outletId) {
-          if (PRE_PREP_STATUSES.includes(existing.status)) {
-            await this.inventoryConsumptionService.releaseOrderReservation(
-              id,
-              tx,
-            );
-          } else {
-            await this.inventoryConsumptionService.recordPostPrepWastage(id, tx);
-          }
-        }
-        await tx.platformFee.updateMany({
-          where: { orderId: id },
-          data: { isVoided: true },
-        });
-      }
-
+      await this.commitStockIfCooking(tx, existing, nextStatus);
       return updated;
     });
 
     const serialized = this.serializeOrder(order);
 
-    if (existing.status !== 'Preparing' && nextStatus === 'Preparing') {
+    if (nextStatus === 'Preparing') {
       this.eventsGateway.emitToRestaurant(
         order.restaurantId,
         SocketEvents.OrderPrintKot,
@@ -632,32 +691,71 @@ export class OrdersService {
       this.eventEmitter.emit('order.preparing', serialized);
     }
 
-    if (nextStatus === 'Delivered') {
-      await this.tryAutoCloseSession(order.sessionId);
-    }
-
-    this.eventsGateway.emitToRestaurant(
-      order.restaurantId,
-      SocketEvents.OrderUpdated,
-      serialized,
-      order.outletId,
-    );
+    this.emitUpdated(serialized);
     return serialized;
   }
 
-  async updateTable(id: string, tableId: string) {
-    const order = await this.prisma.order.update({
-      where: { id },
-      data: { tableId },
-      include: { orderItems: true, table: true, payment: true, customer: true },
-    });
-    const serialized = this.serializeOrder(order);
+  /** Ingredients are used once, when an order first leaves Pending/Confirmed. */
+  private async commitStockIfCooking(
+    tx: Prisma.TransactionClient,
+    from: { id: string; status: OrderStatus; outletId: string | null },
+    to: OrderStatus,
+  ) {
+    if (
+      from.outletId &&
+      PRE_PREP_STATUSES.includes(from.status) &&
+      !PRE_PREP_STATUSES.includes(to)
+    ) {
+      await this.inventoryConsumptionService.commitOrderInventory(from.id, tx);
+    }
+  }
+
+  private emitUpdated(serialized: any) {
     this.eventsGateway.emitToRestaurant(
-      order.restaurantId,
+      serialized.restaurantId,
       SocketEvents.OrderUpdated,
       serialized,
-      order.outletId,
+      serialized.outletId,
     );
+  }
+
+  async updateTable(id: string, tableId: string, isGuest = false) {
+    const existing = await this.checkVersion(id);
+    if (
+      existing.status === 'Cancelled' ||
+      (isGuest && existing.status === 'Delivered')
+    ) {
+      throw new BadRequestException(
+        `A ${existing.status} order cannot be moved`,
+      );
+    }
+    const table = await this.findUsableTable(existing.restaurantId, tableId);
+    if (
+      table.outletId &&
+      existing.outletId &&
+      table.outletId !== existing.outletId
+    ) {
+      throw new BadRequestException('That table belongs to another outlet');
+    }
+
+    const order = await this.prisma.$transaction(async (tx) => {
+      const session =
+        existing.orderType === 'Takeaway'
+          ? null
+          : await this.getOrCreateSession(
+              existing.restaurantId,
+              table.id,
+              existing.outletId,
+              tx,
+            );
+      return this.updateAtVersion(tx, existing, {
+        tableId: table.id,
+        sessionId: session?.id ?? null,
+      });
+    });
+
+    const serialized = this.serializeOrder(order);
+    this.emitUpdated(serialized);
     return serialized;
   }
 
@@ -694,7 +792,10 @@ export class OrdersService {
     }
 
     const order = await this.prisma.$transaction(async (tx) => {
-      if (existing.outletId && existing.status !== 'Cancelled') {
+      const updated = await this.updateAtVersion(tx, existing, {
+        status: 'Cancelled',
+      });
+      if (existing.outletId) {
         if (PRE_PREP_STATUSES.includes(existing.status)) {
           await this.inventoryConsumptionService.releaseOrderReservation(
             id,
@@ -704,22 +805,11 @@ export class OrdersService {
           await this.inventoryConsumptionService.recordPostPrepWastage(id, tx);
         }
       }
-
       await tx.platformFee.updateMany({
         where: { orderId: id },
         data: { isVoided: true },
       });
-
-      return tx.order.update({
-        where: { id },
-        data: { status: 'Cancelled', version: { increment: 1 } },
-        include: {
-          orderItems: true,
-          table: true,
-          payment: true,
-          customer: true,
-        },
-      });
+      return updated;
     });
 
     if (userId) {
@@ -750,10 +840,7 @@ export class OrdersService {
     notes?: string,
     incomingVersion?: number,
   ) {
-    const hasAccess = await this.hasPermission(
-      userId,
-      Permission.ModifyOrders,
-    );
+    const hasAccess = await this.hasPermission(userId, Permission.ModifyOrders);
     if (!hasAccess) {
       throw new ForbiddenException(
         'You do not have permission to modify orders',
@@ -774,35 +861,12 @@ export class OrdersService {
       );
     }
 
-    const uniqueItemIds = [...new Set(newItems.map((i) => i.itemId))];
-    const itemDocs = await this.prisma.menuItem.findMany({
-      where: {
-        id: { in: uniqueItemIds },
-        restaurantId: existing.restaurantId,
-      },
-      include: existing.outletId
-        ? { outletOverrides: { where: { outletId: existing.outletId } } }
-        : undefined,
-    });
-
-    if (itemDocs.length !== uniqueItemIds.length) {
-      throw new BadRequestException('One or more menu items not found');
-    }
-
-    const orderItems = newItems.map((i) => {
-      const doc: any = itemDocs.find((d) => d.id === i.itemId)!;
-      const override = doc.outletOverrides?.[0];
-      const unitPrice =
-        override?.price !== null && override?.price !== undefined
-          ? override.price
-          : doc.price;
-      return {
-        menuItemId: doc.id,
-        name: doc.name,
-        unitPrice,
-        quantity: i.quantity,
-      };
-    });
+    const orderItems = await this.priceItems(
+      existing.restaurantId,
+      existing.outletId,
+      newItems,
+      new Set(existing.orderItems.map((i) => i.menuItemId)),
+    );
 
     const taxRate = await this.getTaxRatePercent(existing.restaurantId);
     const { subtotal, tax, total } = this.computeTotals(orderItems, taxRate);
@@ -814,24 +878,12 @@ export class OrdersService {
 
       await tx.orderItem.deleteMany({ where: { orderId: id } });
 
-      const updated = await tx.order.update({
-        where: { id },
-        data: {
-          subtotal,
-          tax,
-          total,
-          ...(notes !== undefined ? { notes } : {}),
-          version: { increment: 1 },
-          orderItems: {
-            create: orderItems,
-          },
-        },
-        include: {
-          orderItems: true,
-          table: true,
-          payment: true,
-          customer: true,
-        },
+      const updated = await this.updateAtVersion(tx, existing, {
+        subtotal,
+        tax,
+        total,
+        ...(notes !== undefined ? { notes } : {}),
+        orderItems: { create: orderItems },
       });
 
       if (updated.payment) {
@@ -921,10 +973,7 @@ export class OrdersService {
           `Source order ${sOrder.id} cannot be merged in state ${sOrder.status}`,
         );
       }
-      if (
-        targetOrder.sessionId &&
-        sOrder.sessionId !== targetOrder.sessionId
-      ) {
+      if (targetOrder.sessionId && sOrder.sessionId !== targetOrder.sessionId) {
         throw new BadRequestException(
           'Can only merge unpaid orders belonging to the same TableSession',
         );
@@ -965,6 +1014,7 @@ export class OrdersService {
     const taxRate = await this.getTaxRatePercent(targetOrder.restaurantId);
     const { subtotal, tax, total } = this.computeTotals(mergedItems, taxRate);
 
+    const cancelledSources: any[] = [];
     const updatedTarget = await this.prisma.$transaction(async (tx) => {
       if (targetOrder.outletId) {
         await this.inventoryConsumptionService.releaseOrderReservation(
@@ -983,23 +1033,11 @@ export class OrdersService {
 
       await tx.orderItem.deleteMany({ where: { orderId: targetOrderId } });
 
-      const updated = await tx.order.update({
-        where: { id: targetOrderId },
-        data: {
-          subtotal,
-          tax,
-          total,
-          version: { increment: 1 },
-          orderItems: {
-            create: mergedItems,
-          },
-        },
-        include: {
-          orderItems: true,
-          table: true,
-          payment: true,
-          customer: true,
-        },
+      const updated = await this.updateAtVersion(tx, targetOrder, {
+        subtotal,
+        tax,
+        total,
+        orderItems: { create: mergedItems },
       });
 
       if (updated.payment) {
@@ -1019,14 +1057,12 @@ export class OrdersService {
       );
 
       for (const sOrder of sourceOrders) {
-        await tx.order.update({
-          where: { id: sOrder.id },
-          data: {
+        cancelledSources.push(
+          await this.updateAtVersion(tx, sOrder, {
             status: 'Cancelled',
             notes: `Merged into order ${targetOrderId}`,
-            version: { increment: 1 },
-          },
-        });
+          }),
+        );
         await tx.platformFee.updateMany({
           where: { orderId: sOrder.id },
           data: { isVoided: true },
@@ -1052,6 +1088,9 @@ export class OrdersService {
       );
     }
 
+    for (const source of cancelledSources) {
+      this.emitUpdated(this.serializeOrder(source));
+    }
     const serialized = this.serializeOrder(updatedTarget);
     this.eventsGateway.emitToRestaurant(
       targetOrder.restaurantId,
@@ -1068,6 +1107,9 @@ export class OrdersService {
       include: { orderItems: true },
     });
     if (!order) throw new NotFoundException('Order not found');
+    if (order.status === 'Cancelled') {
+      throw new BadRequestException('A Cancelled order cannot be delivered');
+    }
 
     await this.prisma.orderItem.updateMany({
       where: {
@@ -1107,23 +1149,23 @@ export class OrdersService {
   /**
    * Confirms order delivery and reconciles any active RobotDispatch stop & cabinets.
    */
-  async confirmDelivery(id: string) {
+  async confirmDelivery(id: string, incomingVersion?: number) {
+    const existing = await this.checkVersion(id, incomingVersion);
+    if (existing.status === 'Cancelled') {
+      throw new BadRequestException('A Cancelled order cannot be delivered');
+    }
+    if (existing.status === 'Delivered') return this.serializeOrder(existing);
+
     const order = await this.prisma.$transaction(async (tx) => {
       await tx.orderItem.updateMany({
         where: { orderId: id },
         data: { isDelivered: true },
       });
 
-      const updated = await tx.order.update({
-        where: { id },
-        data: { status: 'Delivered', version: { increment: 1 } },
-        include: {
-          orderItems: true,
-          table: true,
-          payment: true,
-          customer: true,
-        },
+      const updated = await this.updateAtVersion(tx, existing, {
+        status: 'Delivered',
       });
+      await this.commitStockIfCooking(tx, existing, 'Delivered');
 
       // Reconcile any InTransit RobotDispatch containing this order
       const activeDispatches = await tx.delivery.findMany({
@@ -1156,7 +1198,8 @@ export class OrdersService {
         });
 
         if (robot) {
-          const cabs = (robot.cabinets as Array<{ id: string; status: string }>) || [];
+          const cabs =
+            (robot.cabinets as Array<{ id: string; status: string }>) || [];
           const freedCabinets = cabs.map((c) => ({
             ...c,
             status: (targetStop.cabinets || []).includes(c.id)
@@ -1168,9 +1211,7 @@ export class OrdersService {
             where: { id: robot.id },
             data: {
               cabinets: freedCabinets,
-              ...(allDone
-                ? { status: 'Idle', currentDeliveryId: null }
-                : {}),
+              ...(allDone ? { status: 'Idle', currentDeliveryId: null } : {}),
             },
           });
         }
@@ -1222,25 +1263,32 @@ export class OrdersService {
       );
     }
 
-    const order = await this.prisma.order.update({
-      where: { id },
-      data: {
-        payment: {
-          update: {
-            status: 'Paid',
-            ...(method ? { method } : {}),
-            ...(transactionId ? { transaction_id: transactionId } : {}),
+    const order = await this.prisma.order
+      .update({
+        where: { id, status: { not: 'Cancelled' } },
+        data: {
+          payment: {
+            update: {
+              status: 'Paid',
+              ...(method ? { method } : {}),
+              ...(transactionId ? { transaction_id: transactionId } : {}),
+            },
           },
         },
-      },
-      include: {
-        orderItems: true,
-        payment: true,
-        table: true,
-        customer: true,
-        restaurant: true,
-      },
-    });
+        include: {
+          orderItems: true,
+          payment: true,
+          table: true,
+          customer: true,
+          restaurant: true,
+        },
+      })
+      .catch((err) => {
+        if (isNotFound(err)) {
+          throw new BadRequestException('A Cancelled order cannot be paid');
+        }
+        throw err;
+      });
 
     await this.auditService.logAction(order.restaurantId, userId, 'Mark Paid', {
       orderId: order.id,
@@ -1392,7 +1440,7 @@ export class OrdersService {
     await this.prisma.payment.updateMany({
       where: {
         orderId: { in: orderIds },
-        order: { restaurantId },
+        order: { restaurantId, status: { not: 'Cancelled' } },
       },
       data: {
         status: 'Paid',
@@ -1401,7 +1449,11 @@ export class OrdersService {
     });
 
     const updatedOrders = await this.prisma.order.findMany({
-      where: { id: { in: orderIds }, restaurantId },
+      where: {
+        id: { in: orderIds },
+        restaurantId,
+        status: { not: 'Cancelled' },
+      },
       include: {
         orderItems: true,
         payment: true,
@@ -1416,7 +1468,12 @@ export class OrdersService {
       restaurantId,
       userId,
       'Settle Payment Bulk',
-      { orderIds, count: updatedOrders.length, totalAmount, method },
+      {
+        orderIds: updatedOrders.map((o) => o.id),
+        count: updatedOrders.length,
+        totalAmount,
+        method,
+      },
     );
 
     for (const order of updatedOrders) {
@@ -1464,24 +1521,28 @@ export class OrdersService {
       if (staleOrders.length > 0) {
         let deleted = 0;
         for (const stale of staleOrders) {
-          await this.prisma.$transaction(async (tx) => {
-            // It may have been paid or accepted since the list was read
-            const stillStale = await tx.order.findFirst({
-              where: { id: stale.id, status: 'Pending', ...NO_MONEY_TAKEN },
-              select: { id: true },
+          try {
+            await this.prisma.$transaction(async (tx) => {
+              // It may have been paid or accepted since the list was read
+              const stillStale = await tx.order.findFirst({
+                where: { id: stale.id, status: 'Pending', ...NO_MONEY_TAKEN },
+                select: { id: true },
+              });
+              if (!stillStale) return;
+              if (stale.outletId) {
+                await this.inventoryConsumptionService.releaseOrderReservation(
+                  stale.id,
+                  tx,
+                );
+              }
+              await tx.payment.deleteMany({ where: { orderId: stale.id } });
+              await tx.platformFee.deleteMany({ where: { orderId: stale.id } });
+              await tx.order.delete({ where: { id: stale.id } });
+              deleted++;
             });
-            if (!stillStale) return;
-            if (stale.outletId) {
-              await this.inventoryConsumptionService.releaseOrderReservation(
-                stale.id,
-                tx,
-              );
-            }
-            await tx.payment.deleteMany({ where: { orderId: stale.id } });
-            await tx.platformFee.deleteMany({ where: { orderId: stale.id } });
-            await tx.order.delete({ where: { id: stale.id } });
-            deleted++;
-          });
+          } catch (error) {
+            this.logger.error(`Could not clean up order ${stale.id}`, error);
+          }
         }
         this.logger.log(
           `Cleanup complete: Deleted ${deleted} stale pending order(s).`,

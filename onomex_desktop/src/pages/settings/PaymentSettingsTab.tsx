@@ -3,6 +3,7 @@ import { apiClient } from '../../api/apiClient'
 import { useAuth } from '../../contexts/AuthContext'
 import toast from 'react-hot-toast'
 import { PosIcon } from '../../components/PosIcons'
+import { taxRateFrom } from '../../utils/gst'
 
 export default function PaymentSettingsTab() {
   const { user } = useAuth()
@@ -18,6 +19,8 @@ export default function PaymentSettingsTab() {
     stripeSecretKey: '',
   })
 
+  const [taxRate, setTaxRate] = useState('0')
+
   useEffect(() => {
     if (!restaurantId) return
     apiClient
@@ -26,6 +29,7 @@ export default function PaymentSettingsTab() {
         if (res.data.settings?.paymentSettings) {
           setSettings((prev: any) => ({ ...prev, ...res.data.settings.paymentSettings }))
         }
+        setTaxRate(String(taxRateFrom(res.data.settings)))
       })
       .catch(() => toast.error('Could not load payment settings'))
       .finally(() => setLoading(false))
@@ -36,7 +40,7 @@ export default function PaymentSettingsTab() {
     setSaving(true)
     try {
       const res = await apiClient.patch(`/settings/restaurant/${restaurantId}`, {
-        config: { paymentSettings: settings },
+        config: { paymentSettings: { ...settings, taxRate: Number(taxRate) } },
       })
       setSettings({
         ...settings,
@@ -62,6 +66,22 @@ export default function PaymentSettingsTab() {
   return (
     <form onSubmit={handleSave} className="fl">
       <div className="sg first">
+        <h3>Tax</h3>
+        <small>Added to every new order. Existing orders keep the tax they were billed with</small>
+      </div>
+      <label htmlFor="gst-rate">GST rate (%)</label>
+      <input
+        id="gst-rate"
+        type="number"
+        min={0}
+        max={100}
+        step="any"
+        required
+        value={taxRate}
+        onChange={(e) => setTaxRate(e.target.value)}
+      />
+
+      <div className="sg">
         <h3>Accepted Tender Modes</h3>
         <small>Enable or disable payment options at the POS counter</small>
       </div>

@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
-  "branchName": "main",
+  "branchName": "fix/security-and-paid-order-cleanup",
   "worktreePath": "C:\\Users\\H3X4N\\Documents\\GitHub\\Cuboic",
-  "upstream": "origin/main",
-  "mergeBase": "ab2899c860f724fd5bddebd2f826645cdd4e5ce8",
-  "firstSeenHead": "2fafe2d3d667f083ac0b1e19246d16ff4121dc99",
-  "lastSeenHead": "ab2899c860f724fd5bddebd2f826645cdd4e5ce8",
-  "lastAnalyzedHead": "ab2899c860f724fd5bddebd2f826645cdd4e5ce8",
+  "upstream": null,
+  "mergeBase": null,
+  "firstSeenHead": "66df05e9050599ac8f647b6c9eadb61cba75cf0b",
+  "lastSeenHead": "66df05e9050599ac8f647b6c9eadb61cba75cf0b",
+  "lastAnalyzedHead": "66df05e9050599ac8f647b6c9eadb61cba75cf0b",
   "stale": false,
   "staleReason": null,
   "staleSince": null,
   "lifecycleEvent": null,
-  "createdAt": "2026-05-29T07:14:21.215Z",
-  "updatedAt": "2026-12-31T00:03:27.679Z"
+  "createdAt": "2026-12-31T00:41:06.058Z",
+  "updatedAt": "2026-12-31T00:41:06.058Z"
 }

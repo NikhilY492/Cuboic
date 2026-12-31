@@ -209,7 +209,7 @@ button:active,.it:active,.t:active,.rcd:active,.tuc:active,.tk:active,.tut:activ
 .posw{height:calc(100vh - var(--chrome));height:calc(100dvh - var(--chrome));min-height:0}
 .bill,.bb,.pc,.ps{min-height:0}.bf{flex:none;padding:10px 16px 14px}
 .pyh{font-size:13px;font-weight:600;color:var(--mu);margin:0 0 6px}
-.pays2{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 10px}
+.pays2{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 10px}
 .pays2 button{padding:8px 4px;min-height:58px;gap:2px;font-size:14px;font-weight:600;line-height:1.15;flex-direction:column;justify-content:center}
 .pays2 button span{text-align:center}.pw{display:block;font-style:normal;font-weight:400;font-size:11px;opacity:.85}
 .bf .tot{margin:0 0 10px}.kb{width:100%;min-height:56px;padding:14px;font-size:17px}

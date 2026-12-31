@@ -4,11 +4,12 @@ import { useMutationQueue } from './useMutationQueue';
 import { Alert } from 'react-native';
 
 // Mock dependencies
-jest.mock('react-native', () => ({
-    Alert: { alert: jest.fn() }
-}));
+jest.spyOn(Alert, 'alert').mockImplementation(() => {});
 
+jest.mock('expo-secure-store', () => ({}));
+jest.mock('@react-native-community/netinfo', () => ({}));
 jest.mock('./useMutationQueue', () => ({
+    ...jest.requireActual('./useMutationQueue'),
     useMutationQueue: jest.fn()
 }));
 

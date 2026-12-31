@@ -105,14 +105,54 @@ export class InventoryConsumptionService {
       const invItem =
         byIngredientId.get(need.ingredientId) ?? byName.get(need.name);
       if (!invItem) {
-        throw new BadRequestException(
-          `Inventory item "${need.name}" not found in outlet ${order.outletId}`,
+        // An outlet that does not track an ingredient must still be able to sell
+        this.logger.warn(
+          `Ingredient "${need.name}" is not stocked in outlet ${order.outletId}`,
         );
+        await tx.auditLog.create({
+          data: {
+            restaurantId: order.restaurantId,
+            outletId: order.outletId,
+            userId: order.customerId || 'SYSTEM',
+            action: 'INVENTORY_ITEM_NOT_STOCKED',
+            details: {
+              orderId,
+              ingredientId: need.ingredientId,
+              ingredientName: need.name,
+              message: 'Recipe ingredient has no stock item in this outlet',
+            },
+          },
+        });
+        continue;
       }
       resolved.push({ invItem, neededQty: need.quantity });
     }
 
+    // Always lock rows in the same order so concurrent orders cannot deadlock
+    resolved.sort((a, b) => (a.invItem.id < b.invItem.id ? -1 : 1));
     return { order, resolved };
+  }
+
+  /** Releases reserved stock (and optionally uses it) relative to the live row. */
+  private async takeFromReserved(
+    invItemId: string,
+    quantity: number,
+    tx: Prisma.TransactionClient,
+    consume: boolean,
+  ) {
+    const updated = await tx.inventoryItem.update({
+      where: { id: invItemId },
+      data: {
+        reservedStock: { decrement: quantity },
+        ...(consume ? { currentStock: { decrement: quantity } } : {}),
+      },
+    });
+    if (updated.reservedStock >= 0) return updated;
+    // The update above holds the row lock, so nothing can change in between
+    return tx.inventoryItem.update({
+      where: { id: invItemId },
+      data: { reservedStock: 0 },
+    });
   }
 
   /**
@@ -126,17 +166,16 @@ export class InventoryConsumptionService {
     if (!ctx) return;
 
     for (const { invItem, neededQty } of ctx.resolved) {
-      const available = invItem.currentStock - invItem.reservedStock;
-      if (!this.ALLOW_NEGATIVE_STOCK && available < neededQty) {
-        throw new BadRequestException(
-          `Insufficient available stock for ${invItem.name}. Required: ${neededQty}, Available: ${available}`,
-        );
-      }
-
-      await tx.inventoryItem.update({
+      const updated = await tx.inventoryItem.update({
         where: { id: invItem.id },
         data: { reservedStock: { increment: neededQty } },
       });
+      const left = updated.currentStock - updated.reservedStock;
+      if (!this.ALLOW_NEGATIVE_STOCK && left < 0) {
+        throw new BadRequestException(
+          `Insufficient available stock for ${invItem.name}. Required: ${neededQty}, Available: ${left + neededQty}`,
+        );
+      }
     }
   }
 
@@ -153,22 +192,18 @@ export class InventoryConsumptionService {
     const { order, resolved } = ctx;
 
     for (const { invItem, neededQty } of resolved) {
-      const newReserved = Math.max(0, invItem.reservedStock - neededQty);
-      const newStock = invItem.currentStock - neededQty;
+      const { currentStock: newStock } = await this.takeFromReserved(
+        invItem.id,
+        neededQty,
+        tx,
+        true,
+      );
 
-      if (!this.ALLOW_NEGATIVE_STOCK && invItem.currentStock < neededQty) {
+      if (!this.ALLOW_NEGATIVE_STOCK && newStock < 0) {
         throw new BadRequestException(
-          `Insufficient stock for ${invItem.name}. Required: ${neededQty}, On-hand: ${invItem.currentStock}`,
+          `Insufficient stock for ${invItem.name}. Required: ${neededQty}, On-hand: ${newStock + neededQty}`,
         );
       }
-
-      await tx.inventoryItem.update({
-        where: { id: invItem.id },
-        data: {
-          currentStock: newStock,
-          reservedStock: newReserved,
-        },
-      });
 
       await tx.stockTransaction.create({
         data: {
@@ -230,11 +265,7 @@ export class InventoryConsumptionService {
     if (!ctx) return;
 
     for (const { invItem, neededQty } of ctx.resolved) {
-      const nextReserved = Math.max(0, invItem.reservedStock - neededQty);
-      await tx.inventoryItem.update({
-        where: { id: invItem.id },
-        data: { reservedStock: nextReserved },
-      });
+      await this.takeFromReserved(invItem.id, neededQty, tx, false);
     }
   }
 

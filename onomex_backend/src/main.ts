@@ -6,8 +6,10 @@ import { ValidationPipe } from '@nestjs/common';
 import { AllExceptionsFilter } from './common/filters/system-alert.filter';
 import { AdminService } from './admin/admin.service';
 import helmet from 'helmet';
+import { trustProxy } from './common/throttle';
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  trustProxy(app);
   app.use(helmet());
   app.useGlobalPipes(
     new ValidationPipe({

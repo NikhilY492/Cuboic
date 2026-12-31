@@ -33,6 +33,7 @@ export function OrderTrackerPage() {
         return getOrder(orderId)
             .then(data => {
                 setOrder(data);
+                setError('');
                 setLastUpdated(new Date());
 
                 // Robust table number resolution (FR-5 / Bugfix)
@@ -56,7 +57,10 @@ export function OrderTrackerPage() {
                     setTableLabel(tid.slice(-4).toUpperCase());
                 }
             })
-            .catch(() => setError('Order not found.'))
+            .catch(err => {
+                // Anything else is a hiccup: keep what is shown, the next poll retries
+                if (err?.response?.status === 404) setError('Order not found.');
+            })
             .finally(() => setLoading(false));
     }, [orderId]);
 
@@ -95,7 +99,7 @@ export function OrderTrackerPage() {
     if (loading) return <div className="tracker-page"><div className="spinner-center"><div className="spinner" /></div></div>;
     if (error || !order) return (
         <div className="tracker-page tracker-error">
-            <p>{error || 'Something went wrong'}</p>
+            <p>{error || 'Could not load your order. Trying again…'}</p>
             <Link to="/" className="btn btn-ghost">Go back</Link>
         </div>
     );

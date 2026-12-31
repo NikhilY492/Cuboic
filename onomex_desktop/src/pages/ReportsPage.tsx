@@ -6,6 +6,7 @@ import toast from 'react-hot-toast'
 import { apiClient } from '../api/apiClient'
 import { useAuth } from '../contexts/AuthContext'
 import { PosIcon } from '../components/PosIcons'
+import { gstByRate, orderTax } from '../utils/gst'
 
 interface ReportOrder {
   id: string
@@ -66,25 +67,21 @@ export default function ReportsPage() {
     })
   }, [validOrders, search])
 
-  const totalSales = filtered.reduce(
-    (s, o) => s + Number(o.total ?? o.totalAmount ?? 0),
-    0
-  )
-  const taxableValue = totalSales / 1.05
-  const totalGst = totalSales - taxableValue
+  const totalSales = filtered.reduce((s, o) => s + orderTax(o).total, 0)
+  const taxableValue = filtered.reduce((s, o) => s + orderTax(o).taxable, 0)
+  const totalGst = filtered.reduce((s, o) => s + orderTax(o).gst, 0)
   const cgst = totalGst / 2
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
   const paged = filtered.slice((page - 1) * pageSize, page * pageSize)
 
   const exportCsv = () => {
-    const headers = ['OrderID', 'Date', 'Type', 'TaxableValue', 'CGST_2_5', 'SGST_2_5', 'Total', 'Method', 'Status']
+    const headers = ['OrderID', 'Date', 'Type', 'TaxableValue', 'CGST', 'SGST', 'Total', 'Method', 'Status']
     const lines = [
       headers.join(','),
       ...filtered.map((o) => {
-        const tot = Number(o.total ?? o.totalAmount ?? 0)
-        const taxBase = tot / 1.05
-        const gstHalf = (tot - taxBase) / 2
+        const { taxable: taxBase, gst, total: tot } = orderTax(o)
+        const gstHalf = gst / 2
         return [
           o.id,
           new Date(o.createdAt).toISOString(),
@@ -111,9 +108,7 @@ export default function ReportsPage() {
 
   const exportExcel = () => {
     const rows = filtered.map((o) => {
-      const tot = Number(o.total ?? o.totalAmount ?? 0)
-      const taxBase = tot / 1.05
-      const gst = tot - taxBase
+      const { taxable: taxBase, gst, total: tot } = orderTax(o)
       return {
         OrderID: `#${o.id.slice(-8).toUpperCase()}`,
         Date: new Date(o.createdAt).toLocaleString(),
@@ -147,11 +142,9 @@ export default function ReportsPage() {
 
     autoTable(doc, {
       startY: 32,
-      head: [['Order #', 'Date', 'Type', 'Taxable', 'GST (5%)', 'Total', 'Method']],
+      head: [['Order #', 'Date', 'Type', 'Taxable', 'GST', 'Total', 'Method']],
       body: filtered.slice(0, 100).map((o) => {
-        const tot = Number(o.total ?? o.totalAmount ?? 0)
-        const taxBase = tot / 1.05
-        const gst = tot - taxBase
+        const { taxable: taxBase, gst, total: tot } = orderTax(o)
         return [
           `#${o.id.slice(-8).toUpperCase()}`,
           new Date(o.createdAt).toLocaleDateString(),
@@ -179,14 +172,12 @@ export default function ReportsPage() {
         cgst: Number(cgst.toFixed(2)),
         sgst: Number(cgst.toFixed(2)),
       },
-      b2cs: [
-        {
-          rate: 5,
-          txval: Number(taxableValue.toFixed(2)),
-          camt: Number(cgst.toFixed(2)),
-          samt: Number(cgst.toFixed(2)),
-        },
-      ],
+      b2cs: gstByRate(filtered).map(({ rate, taxable, gst }) => ({
+        rate,
+        txval: taxable,
+        camt: Number((gst / 2).toFixed(2)),
+        samt: Number((gst / 2).toFixed(2)),
+      })),
     }
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
@@ -234,7 +225,7 @@ export default function ReportsPage() {
             <span className="ti" style={{ '--c': '#f06a1d' } as CSSProperties}>
               <PosIcon name="pie" size={20} />
             </span>
-            <span>GST Liability (5%)</span>
+            <span>GST Liability</span>
           </div>
           <div className="sv">₹{Math.round(totalGst).toLocaleString('en-IN')}</div>
           <div className="sd">
@@ -317,7 +308,7 @@ export default function ReportsPage() {
                 <th>Date</th>
                 <th>Type</th>
                 <th>Taxable (₹)</th>
-                <th>GST 5% (₹)</th>
+                <th>GST (₹)</th>
                 <th>Total (₹)</th>
                 <th>Method</th>
                 <th>Status</th>
@@ -338,9 +329,7 @@ export default function ReportsPage() {
                 </tr>
               ) : (
                 paged.map((o) => {
-                  const tot = Number(o.total ?? o.totalAmount ?? 0)
-                  const taxBase = tot / 1.05
-                  const gst = tot - taxBase
+                  const { taxable: taxBase, gst, total: tot } = orderTax(o)
                   const method = o.payment?.method || o.paymentMethod || 'Cash'
                   return (
                     <tr key={o.id}>

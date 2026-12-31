@@ -7,6 +7,20 @@ import {
 } from '@nestjs/common';
 import { AdminService } from '../../admin/admin.service';
 
+const SECRET_KEY = /pass|token|secret|api_?key|authorization/i;
+
+/** Copy of a request body that is safe to store: secrets are masked at any depth. */
+function redact(value: any): any {
+  if (Array.isArray(value)) return value.map(redact);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, v]) => [
+      key,
+      SECRET_KEY.test(key) ? '[redacted]' : redact(v),
+    ]),
+  );
+}
+
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   constructor(private readonly adminService: AdminService) {}
@@ -39,7 +53,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
           details: {
             path: request.url,
             method: request.method,
-            body: request.body,
+            body: redact(request.body),
             stack: exception instanceof Error ? exception.stack : null,
             exception: exception,
           },
@@ -51,6 +65,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
     }
 
     const responseBody = {
+      // Keep machine-readable details such as STALE_VERSION's currentVersion
+      ...(typeof exceptionResponse === 'object' ? exceptionResponse : {}),
       statusCode: status,
       message:
         typeof exceptionResponse === 'object'

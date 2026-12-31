@@ -8,6 +8,7 @@ interface AuthUser {
   role: Role
   restaurantId: string
   outletId: string
+  permissions?: string[]
 }
 
 interface AuthContextType {
@@ -36,7 +37,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               userId: decoded.userId,
               role: decoded.role as Role,
               restaurantId: decoded.restaurantId,
-              outletId: storedAuth.outletId
+              outletId: storedAuth.outletId,
+              permissions: decoded.permissions
             })
           }
         } else {
@@ -55,7 +57,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               userId: decoded.userId,
               role: decoded.role as Role,
               restaurantId: decoded.restaurantId,
-              outletId: outletId
+              outletId: outletId,
+              permissions: decoded.permissions
             })
           }
         } else {
